@@ -1583,10 +1583,10 @@ A full sign-in only: no token scope lists it, so every integration token gets `4
 ### 4n.2 Changed: `GET /api/status` gains `database`
 
 ```json
-"database": { "bytes": 1761280, "backup": { "last_at": 1898931600000, "ok": true, "kept": 7 } }
+"database": { "bytes": 1761280, "backup": { "last_at": 1898931600000, "ok": true, "kept": 7, "failing_since": null } }
 ```
 
-`bytes` is the database's pages times their size; from 64 MB (`DB_SIZE_BYTES`, the `db_size` reading) the daily check reads only the copy's header. `backup` is the last attempt at the day's copy: `last_at` when it was tried (`null` before the first), `ok` whether it was written and checked (`null` before the first), `kept` how many daily copies were in `backups/` then. A failed copy also leaves one message in the list of messages, once until a copy is written: "Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk." (level `warning`).
+`bytes` is the database's pages times their size; from 64 MB (`DB_SIZE_BYTES`, the `db_size` reading) the daily check reads only the copy's header. `backup` is the last attempt at the day's copy: `last_at` when it was tried (`null` before the first), `ok` whether it was written and checked (`null` before the first), `kept` how many daily copies were in `backups/` then, `failing_since` (added by the 14a fix pass; absent on a server before it) while `ok` is `false` the owner's day (`"YYYY-MM-DD"`) of the first failed attempt since the last copy written, else `null` (a failure stored before the field existed gives its own day). A failed copy also leaves one message in the list of messages, once until a copy is written: "Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk." (level `warning`).
 
 ### 4n.3 Changed: a reading that arrived long after it changed carries `late_minutes`
 

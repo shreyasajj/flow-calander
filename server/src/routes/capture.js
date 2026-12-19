@@ -340,7 +340,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       // Phase 14: the database's size and its daily copy: numbers and a boolean, never a path or a name.
       database: {
         bytes: db.pragma('page_count', { simple: true }) * db.pragma('page_size', { simple: true }),
-        backup: (({ last_at, ok, kept }) => ({ last_at, ok, kept }))(backupStatus(db)),
+        backup: (({ last_at, ok, kept, failing_since }) => ({ last_at, ok, kept, failing_since }))(backupStatus(db)),
       },
     });
   });

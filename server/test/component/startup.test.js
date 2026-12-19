@@ -382,7 +382,8 @@ test('a start writes the day\'s copy on its first tick; a second start the same 
     assert.equal(status.backup.kept, 1);
     assert.ok(status.backup.last_at >= MONDAY_9 && status.backup.last_at < MONDAY_9 + 60 * 60 * 1000);
     assert.ok(Number.isInteger(status.bytes) && status.bytes > 0);
-    assert.deepEqual(Object.keys(status.backup).sort(), ['kept', 'last_at', 'ok'], 'no path, no name');
+    assert.deepEqual(Object.keys(status.backup).sort(), ['failing_since', 'kept', 'last_at', 'ok'], 'no path, no name');
+    assert.equal(status.backup.failing_since, null, 'a copy was written: no run of failed days');
     await s.stop();
     const before = fs.statSync(path.join(dir, daily()[0])).mtimeMs;
     // The start-up tick's mark taken away, so its return says the second start's first tick has run.

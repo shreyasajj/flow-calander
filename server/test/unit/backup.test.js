@@ -49,7 +49,7 @@ test('no copy for the day: one is written, checked and named for the day', async
   const copy = new Database(bytes);
   assert.equal(copy.prepare('SELECT title FROM tasks').get().title, 'Report');
   copy.close();
-  assert.deepEqual(backupStatus(db), { last_at: NOW, last_day: dayOf(0), ok: true, kept: 1 });
+  assert.deepEqual(backupStatus(db), { last_at: NOW, last_day: dayOf(0), ok: true, kept: 1, failing_since: null });
   db.close();
 });
 
@@ -103,7 +103,7 @@ test('the copy function throws: nothing is removed, the status says not ok and n
   const full = Object.assign(new Error(`no room left on ${dir}`), { code: 'ENOSPC' });
   const out = await backupIfDue(db, NOW + DAY, { dir, day: dayOf(1), copy: async () => { throw full; } });
   assert.deepEqual(out, { wrote: null, kept: 1, error: 'ENOSPC' });
-  assert.deepEqual(backupStatus(db), { last_at: NOW + DAY, last_day: dayOf(1), ok: false, kept: 1 });
+  assert.deepEqual(backupStatus(db), { last_at: NOW + DAY, last_day: dayOf(1), ok: false, kept: 1, failing_since: dayOf(1) });
   const stored = db.prepare("SELECT value FROM kv WHERE key = 'backup_last'").get().value;
   assert.ok(!stored.includes(dir) && !stored.includes('room'), stored);
   // A failure without a code is named by its kind.
@@ -118,7 +118,7 @@ test('a message that cannot be stored: nothing is thrown, the status is still wr
   const full = () => { throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' }); };
   const out = await backupIfDue(db, NOW + DAY, { dir, day: dayOf(1), copy: async () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); }, tell: full });
   assert.deepEqual(out, { wrote: null, kept: 1, error: 'ENOSPC' });
-  assert.deepEqual(backupStatus(db), { last_at: NOW + DAY, last_day: dayOf(1), ok: false, kept: 1 });
+  assert.deepEqual(backupStatus(db), { last_at: NOW + DAY, last_day: dayOf(1), ok: false, kept: 1, failing_since: dayOf(1) });
   db.close();
 });
 
@@ -203,14 +203,30 @@ test('not ok after ok: one message; not ok twice: still one; ok then not ok: one
   db.close();
 });
 
+test('a run of days without a copy: the status names its first day until a copy is written', async () => {
+  const db = live();
+  const dir = path.join(temp(), 'backups');
+  const fail = async () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+  await backupIfDue(db, NOW, { dir, day: dayOf(0) });
+  await backupIfDue(db, NOW + DAY, { dir, day: dayOf(1), copy: fail });
+  await backupIfDue(db, NOW + 2 * DAY, { dir, day: dayOf(2), copy: fail });
+  assert.deepEqual([backupStatus(db).last_day, backupStatus(db).failing_since], [dayOf(2), dayOf(1)]);
+  await backupIfDue(db, NOW + 3 * DAY, { dir, day: dayOf(3) });
+  assert.equal(backupStatus(db).failing_since, null);
+  // A failed status stored before failing_since was kept: its own day.
+  db.prepare("UPDATE kv SET value = ? WHERE key = 'backup_last'").run(JSON.stringify({ at: NOW, day: dayOf(4), ok: false, error: 'ENOSPC', kept: 1 }));
+  assert.equal(backupStatus(db).failing_since, dayOf(4));
+  db.close();
+});
+
 test('a status that cannot be stored or read: the copy stands, and the status reads as none', async () => {
   const db = live();
   const dir = path.join(temp(), 'backups');
   const out = await backupIfDue(db, NOW, { dir, day: dayOf(0), write: () => { throw new Error('full'); } });
   assert.equal(out.wrote, `flow-daily-${dayOf(0)}.db`);
-  assert.deepEqual(backupStatus(db), { last_at: null, last_day: null, ok: null, kept: 0 });
+  assert.deepEqual(backupStatus(db), { last_at: null, last_day: null, ok: null, kept: 0, failing_since: null });
   db.prepare("INSERT INTO kv (key, value) VALUES ('backup_last', 'not json')").run();
-  assert.deepEqual(backupStatus(db), { last_at: null, last_day: null, ok: null, kept: 0 });
+  assert.deepEqual(backupStatus(db), { last_at: null, last_day: null, ok: null, kept: 0, failing_since: null });
   db.close();
 });
 
@@ -222,7 +238,7 @@ test('a backups folder that cannot be made or read: nothing is thrown, the kind 
   assert.equal(out.wrote, null);
   assert.equal(out.kept, 0);
   assert.equal(out.error, 'EEXIST');
-  assert.deepEqual(backupStatus(db), { last_at: NOW, last_day: dayOf(0), ok: false, kept: 0 });
+  assert.deepEqual(backupStatus(db), { last_at: NOW, last_day: dayOf(0), ok: false, kept: 0, failing_since: dayOf(0) });
   db.close();
 });
 

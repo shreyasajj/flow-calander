@@ -151,7 +151,8 @@ export async function backupIfDue(db, now, { dir, day, copy = (source, file) => 
       }
     }
     try {
-      write(db, { at: now, day, ok: !error, error, kept });
+      // The first day of a run of days without a copy, kept until a copy is written (the page's "since").
+      write(db, { at: now, day, ok: !error, error, kept, ...(error ? { since: last?.ok === false ? last.since ?? last.day : day } : {}) });
     } catch {
       // The database cannot be written (a full disk): the copy stands; the next day tries again.
     }
@@ -159,8 +160,15 @@ export async function backupIfDue(db, now, { dir, day, copy = (source, file) => 
   return { wrote, kept, error };
 }
 
-/** → { last_at, last_day, ok, kept } from kv `backup_last`; no path, no name. */
+/**
+ * → { last_at, last_day, ok, kept, failing_since } from kv `backup_last`; no path, no name.
+ * failing_since: while the last attempt failed, the owner's day of the first failure since the last
+ * copy written (a status stored without it: its own day); null otherwise.
+ */
 export function backupStatus(db) {
   const last = readLast(db);
-  return { last_at: last?.at ?? null, last_day: last?.day ?? null, ok: last ? last.ok === true : null, kept: last?.kept ?? 0 };
+  return {
+    last_at: last?.at ?? null, last_day: last?.day ?? null, ok: last ? last.ok === true : null, kept: last?.kept ?? 0,
+    failing_since: last?.ok === false ? last.since ?? last.day ?? null : null,
+  };
 }
