@@ -7,8 +7,8 @@ import Changes from '../../src/components/Changes.jsx';
 import { installFakeServer, fail, offline, learnedValue, learningReply } from '../fakeServer.js';
 import UndoBar from '../../src/components/UndoBar.jsx';
 import { fmtWhen } from '../../src/utils.js';
+import { NOW } from '../clock.js';
 
-const NOW = Date.now();
 const entry = (id, over = {}) => ({
   id, ts: NOW - 60 * 1000, actor: 'user', kind: 'action', verb: 'task.delete', summary: `Change ${id}`, entity: null,
   undoable: true, why_not: null, undone_at: null, undo_of: null, plan_id: null, policy: null, capture_id: null, ...over,

@@ -547,6 +547,9 @@ describe('<TaskModal> two devices, one task', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Already applied')).toBeInTheDocument();
     expect(notice()).toBeNull();
+    // The one alert is the error itself.
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('Already applied');
   });
 
   it('a conflict while taking an option shows the latest and keeps what was typed', async () => {

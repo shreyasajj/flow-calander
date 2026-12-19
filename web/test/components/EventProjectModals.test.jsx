@@ -5,6 +5,7 @@ import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
 import { installFakeServer, fail, wayOf, placeRow, placesReply, DENTAL } from '../fakeServer.js';
 import { fmtDateTime } from '../../src/utils.js';
+import { NOW } from '../clock.js';
 
 const at = (day, hour) => new Date(2030, 0, day, hour).getTime();
 const event = { id: 'e1', title: 'Dentist', start_ts: at(9, 9), end_ts: at(9, 10), color: '#0984e3' };
@@ -157,7 +158,6 @@ describe('<ProjectModal>', () => {
 });
 
 describe('<ProjectModal> with notes (a server from 8a on)', () => {
-  const NOW = Date.now();
   const note = (id, text, at, next = null) => ({ id, project_id: 'p1', task_id: null, session_id: null, capture_id: null, text, next, source: 'typed', created_at: at, updated_at: at });
   const project = { id: 'p1', name: 'Launch', color: '#6c5ce7', status: 'active', note: 'Why: the shop opens in May.', done_when: 'The site is live' };
   const journal = (summary) => ({ id: 'j1', summary, undoable: true });
@@ -476,6 +476,9 @@ describe('<EventModal> two devices, one event', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Conflict')).toBeInTheDocument();
     expect(screen.queryAllByRole('alert').filter((a) => a.classList.contains('conflict-notice'))).toEqual([]);
+    // The one alert is the error itself.
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('Conflict');
   });
 });
 
