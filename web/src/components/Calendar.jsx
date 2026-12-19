@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, put, del } from '../api.js';
 import {
-  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape, isTentative, clockOf,
-} from '../utils.js';
+  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape, isTentative, clockOf, textOn } from '../utils.js';
 
 const HOUR_PX = 48;
 
@@ -417,7 +416,7 @@ export default function Calendar({
                       type="button"
                       key={it.id}
                       className={`cal-item event ${it.data.conflict ? 'at-risk' : ''}`}
-                      style={{ ...style, background: it.data.color }}
+                      style={{ ...style, background: it.data.color, color: textOn(it.data.color) }}
                       onClick={() => onEditEvent(it.data)}
                       title={`${it.data.title}${travel}${asLastTime}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
                     >

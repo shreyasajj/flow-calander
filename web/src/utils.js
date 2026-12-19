@@ -80,6 +80,31 @@ export const PRIORITY_COLORS = { asap: '#ff5252', high: '#ffa726', medium: '#42a
 export const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480];
 export const CHUNK_OPTIONS = [15, 30, 45, 60, 90, 120];
 export const PROJECT_COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e', '#00cec9', '#a29bfe'];
+/** A colour '#rgb' or '#rrggbb' as its three channels, 0 to 255. */
+const channels = (hex) => {
+  const h = hex.slice(1);
+  const full = h.length === 3 ? [...h].map((c) => c + c).join('') : h;
+  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
+};
+/** The relative luminance of a colour (WCAG 2). */
+const luminance = (hex) => {
+  const [r, g, b] = channels(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** The WCAG contrast ratio of two colours '#rgb' or '#rrggbb': 1 (none) to 21 (black on white). */
+export function contrastRatio(a, b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+/** Black or white, whichever reads better on `color` (a project's or an event's); white, as before, for a colour this cannot read. */
+export function textOn(color) {
+  if (!/^#[0-9a-f]{6}$/i.test(color ?? '')) return '#fff';
+  return contrastRatio(color, '#ffffff') >= contrastRatio(color, '#000000') ? '#fff' : '#000';
+}
+
 /** Each colour of PROJECT_COLORS in words, for its swatch's name. */
 export const COLOR_NAMES = { '#6c5ce7': 'Purple', '#00b894': 'Green', '#e17055': 'Orange', '#0984e3': 'Blue', '#e84393': 'Pink', '#fdcb6e': 'Yellow', '#00cec9': 'Teal', '#a29bfe': 'Lavender' };
 

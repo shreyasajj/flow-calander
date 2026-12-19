@@ -98,3 +98,21 @@ describe('the live regions of the page are kept (A4)', () => {
     expect(silent).toEqual([]);
   });
 });
+
+describe('focus and motion in styles.css (A5)', () => {
+  const css = readFileSync('src/styles.css', 'utf8');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.replace(/\/\*[\s\S]*?\*\//g, '').trim(), body }));
+
+  it('styles.css removes no outline without a :focus-visible rule that draws one', () => {
+    const removes = rules.filter((r) => /outline:\s*(none|0)\b/.test(r.body));
+    // A rule that removes the outline where focus is shown would hide the ring itself.
+    expect(removes.filter((r) => /:focus/.test(r.selector)).map((r) => r.selector)).toEqual([]);
+    if (removes.length) expect(rules.some((r) => r.selector === ':focus-visible' && /outline:\s*\d+px solid/.test(r.body))).toBe(true);
+  });
+
+  it('it holds a prefers-reduced-motion block if it holds an animation or a transition', () => {
+    const moves = /(^|[;{\s])(animation|transition):/m.test(css);
+    expect(moves).toBe(true);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*animation: none[\s\S]*transition: none/);
+  });
+});
