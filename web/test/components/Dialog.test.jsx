@@ -117,6 +117,58 @@ describe('<Dialog>', () => {
     expect(screen.getByRole('button', { name: 'Go' })).toHaveFocus();
   });
 
+  it('with focus moved out of it (to the page), Escape still closes it and Tab goes back in', async () => {
+    const onClose = vi.fn();
+    render(<Opener onClose={onClose} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open it' }));
+    document.activeElement.blur();
+    expect(document.body).toHaveFocus();
+    await userEvent.tab();
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close dialog' })).toHaveFocus();
+    document.activeElement.blur();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // Closed, it listens no more.
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('when what opened it is gone, closing puts focus on the main region', async () => {
+    function Removed() {
+      const [opener, setOpener] = useState(true);
+      const [open, setOpen] = useState(false);
+      return (
+        <main tabIndex={-1}>
+          {opener && <button onClick={() => setOpen(true)}>Open it</button>}
+          {open && <Dialog title="Delete" onClose={() => setOpen(false)}><button onClick={() => setOpener(false)}>Delete it</button></Dialog>}
+        </main>
+      );
+    }
+    render(<Removed />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open it' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete it' }));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('main')).toHaveFocus();
+  });
+
+  it('with two open and focus on the page, only the top one reacts', async () => {
+    const lower = vi.fn();
+    const upper = vi.fn();
+    render(
+      <>
+        <Dialog title="Lower" onClose={lower}><button>One</button></Dialog>
+        <Dialog title="Upper" onClose={upper}><button>Two</button></Dialog>
+      </>,
+    );
+    document.activeElement.blur();
+    await userEvent.keyboard('{Escape}');
+    expect([lower.mock.calls.length, upper.mock.calls.length]).toEqual([0, 1]);
+    document.activeElement.blur();
+    await userEvent.tab();
+    expect(within(screen.getByRole('dialog', { name: 'Upper' })).getByRole('button', { name: 'Close dialog' })).toHaveFocus();
+  });
+
   it('actions sit in the header before the close button', () => {
     render(<Dialog title="With actions" onClose={() => {}} actions={<button>Extra</button>}><p>Body</p></Dialog>);
     const buttons = within(document.querySelector('.modal-header')).getAllByRole('button');

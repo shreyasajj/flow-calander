@@ -9,19 +9,36 @@ const FOCUSABLE = [
  * The one shell of every dialog: a backdrop and a panel with role="dialog", aria-modal, named by its
  * title. On opening, focus goes to `initialFocus` (a ref), else stays on the field that took it with
  * autoFocus, else goes to the panel; Tab and Shift+Tab stay inside; Escape and a tap on the backdrop
- * call `onClose`; on closing, focus goes back to what had it before. `actions` sit in the header
- * between the title and the close button.
+ * call `onClose`, also when focus has left the panel for the page behind (the top-most dialog only);
+ * on closing, focus goes back to what had it before, or to `main` when that is gone. `actions` sit
+ * in the header between the title and the close button.
  */
 export default function Dialog({ title, onClose, className = '', children, initialFocus, actions }) {
   const titleId = useId();
   const panel = useRef(null);
+  const latestClose = useRef(onClose);
+  useEffect(() => { latestClose.current = onClose; });
   useEffect(() => {
     const before = document.activeElement;
     const node = panel.current;
     if (initialFocus?.current) initialFocus.current.focus();
     else if (!node.contains(document.activeElement)) node.focus();
+    // The page behind is not inert: focus can leave the panel (a click on the page, a screen reader).
+    // From there Escape still closes the top-most dialog, and Tab comes back to its first control.
+    const outside = (e) => {
+      const open = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (open[open.length - 1] !== node || node.contains(document.activeElement)) return;
+      if (e.key === 'Escape') latestClose.current();
+      if (e.key !== 'Tab') return;
+      e.preventDefault();
+      (node.querySelector(FOCUSABLE) ?? node).focus();
+    };
+    document.addEventListener('keydown', outside);
     return () => {
+      document.removeEventListener('keydown', outside);
+      // What opened it may be gone (a row deleted from its form): focus goes to the main region.
       if (before?.isConnected) before.focus();
+      else document.querySelector('main')?.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only on opening and closing: later renders keep the focus where the owner put it
   }, []);

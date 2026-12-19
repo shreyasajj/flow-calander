@@ -768,7 +768,7 @@ export default function App() {
         <div className="sidebar-footer">Auto-scheduled {schedule.blocks.length} blocks</div>
       </aside>
 
-      <main className="main">
+      <main className="main" tabIndex={-1}>
         {/* Read once when Flow goes offline: one fixed sentence, not the banner's time or its button. */}
         <div className="visually-hidden" role="status">{offlineSince ? 'Offline. Showing your saved plan. Changes need a connection.' : ''}</div>
         {offlineSince && (
