@@ -31,7 +31,7 @@ Rules for every phase:
 | P11 | Learning and weekly review | Estimates and buffers adjust from what really happened (built: the margin before a date, and the last seven days when asked) | P6 |
 | P12 | Real-world awareness | Location, travel time and a few sensors inform the plan (12a built: the way there remembered per place; 12b built: a few signals from Home Assistant, believed only while fresh) | P4, P7 |
 | P13 | Advanced intelligence | Semantic retrieval, portfolio advice, better optimisation, each only on evidence (built: one item had its trigger, the last call, and it was built; the rest are parked with what reopens each, read by a script from a copy of the database) | P9, P11 |
-| P14 | Hardening | Export, retention, restore drills, accessibility, deployment notes | continuous |
+| P14 | Hardening | Export, retention, restore drills, accessibility, deployment notes (built: a checked copy every day and one command to put it back; everything of the owner's in one readable file; what is kept in one table; writes from other websites refused; the page's dialogs, names, focus and announcements; every scenario's tests shown to exist; no requirement row left Missing) | continuous |
 
 ## Deviations from spec §36 and why
 
@@ -327,7 +327,7 @@ Rules for every phase:
 
 ### Parked, and what reopens each
 
-None of these is built. Each waits for one number read from the owner's own database by `node server/scripts/triggers.mjs <a copy of the database>` (`server/src/triggers.js`; numbers only, it writes and sends nothing). The thresholds are the exported constants of `triggers.js`; the corpus and the simulations decide none of them.
+None of these is built. Each waits for one number read from the owner's own database by `node server/scripts/triggers.mjs <a copy of the database>` (`server/src/triggers.js`; numbers only, it writes and sends nothing). The thresholds are the exported constants of `triggers.js`; the corpus and the simulations decide none of them. Rows 7 and 11, and rows 14 to 19 (added by Phase 14), wait for the owner's word or for something being built, not for a reading.
 
 | # | Parked | Reopens when (the reading) |
 |---|---|---|
@@ -343,7 +343,13 @@ None of these is built. Each waits for one number read from the owner's own data
 | 10 | Preference suggestions, routines learned from behaviour (R-22-07, R-07-07, R-09-07, R-10-07) | `session_length` or `margin_at_cap` fired |
 | 11 | Repeated displacement, repeated relaxation, rest counted as planned (R-11-06, R-21-05, R-18-07) | The owner asks for it; past plans are not kept, and no table is added to make it possible |
 | 12 | The freeze-window planner change: other blocks may move inside the freeze window when a fixed date would otherwise miss | 2 or more fixed dates in 28 days said "no longer fits" whose newest last call before it was a "start now" that was not firm (`kept_blocks_cost`, an upper bound). The two last-call readings (`kept_blocks_cost`, `untold_give_ups`) read last calls of any age; a last call pruned at 90 days while its at-risk falls in the window would change the reading, which cannot happen while a `fact` names one dated occurrence |
-| 13 | Retention of the owner's own records; a paged export | The database at 64 MB or more (`db_size`; from there the daily check reads only the copy's header, and the export passes 300 ms well before it: measured on made-up rows, about 36 MB) |
+| 13 | Retention of the owner's own records; a retention setting; a paged export | The database at 64 MB or more (`db_size`; from there the daily check reads only the copy's header, and the export passes 300 ms well before it: measured on made-up rows, about 36 MB) |
+| 14 | Encryption of stored passwords and tokens (`ARCHITECTURE.md` §10.1, §12 item 94) | Backups are kept where others can read them, or Flow moves to a shared host (the owner's word; no reading) |
+| 15 | Repeat-safe keys on the other creating requests (R-32-03, §12 item 98) | A client that retries writes is built (AJ1, AJ2) |
+| 16 | A second, differently written oracle for the signals walk | A start on the owner's Home Assistant that is wrong or missing and that the walk cannot reproduce; or an edit to `signals.js` `store` or `startFrom` |
+| 17 | Loading an export into a fresh Flow (§12 item 96) | The owner asks for it |
+| 18 | A screen for a day type's windows; a break as its own kind (R-03-05, R-11-04) | A custom day type made through the API more than twice |
+| 19 | Folds in Settings (R-29-08, §12 item 99); a link from a task to the thought it came from (R-05-10) | The owner cannot find a setting; the owner asks where a task came from |
 
 ## P14: Hardening (continuous, with a final pass)
 
@@ -360,6 +366,15 @@ None of these is built. Each waits for one number read from the owner's own data
   **Test gaps closed:** the restore drill's pinned block is now required (it was optional, and the step had never pinned anything: it sent `pinned` where the route reads `locked`); `retention-properties` RT6 copies with `db.serialize()`, and the drill's step 7 is the test of the real path; the clock guard counts `performance.timeOrigin`, and lists the pin's own two files (`test/support/clock.js`, `pinned-clock.mjs`) as `pin`; `test/unit/url.test.js` times a call with `process.hrtime` (a monotonic timer, as `performance.now`, which the guard does not count), so it is not listed. **Clock pins checked at a Saturday 23:30** (`MONDAY_9` moved in a throwaway copy, each file alone, not committed): the component files `journal` (30 pass), `schedule` (33 pass) and `day` (20 pass) all pass, none fails. Two tests whose names say "today" or "work hours" passed at that hour and may not bite: `day.test.js` "switching today to a day off moves today's work to tomorrow, and switching it back restores it" and "S-01 over HTTP: today is planned again from now, work stays in work hours, nothing at night".
   **P1's case, tried again and still not built:** "a pass on 200 tasks that spends its whole budget of plans costs at most eight plans more than one that asks nothing". On the 200-task fixture with its first ten undated tasks made 15-minute fixed dates (planned back to back from 13:30, the fixture's `now` 12:39), every pass offset from 12:39 to 14:09 (each 3 minutes, three spacings of the dates) asks at most four questions, each answered with two plans (at 13:30: one "now" and three confirmed on the near path, the eight plans spent exactly), and none comes back `out_of_plans`; the twin (the ten not startable for two hours) asks about another fixed date of the fixture (`t176`) from 12:45 on, so it asks nothing only when the first list asks nothing too. The case's first assertions cannot both hold on this fixture, and they are not weakened. **Open, for the next planner plan:** read once in a throwaway script (made-up rows, wall clock, not judged), a pass at 13:30 that asks those four questions costs 43–46 ms, and the same pass again with nothing changed costs the same (43–44 ms): each pass asks the planner the same questions again. A pass on that list two hours before its dates, asking nothing, costs 13–16 ms. Under 250 ms either way.
   **Owner default, taken and overturnable:** while the last daily copy failed, Settings "Your data" will say "Flow has not been able to write its daily copy since <day>. Check the room on the disk.", and nothing when all is well (the page's line is 14b's). The day comes from `GET /api/status` `database.backup.failing_since` (`API.md` §4n.2), added because `last_at` moves with every failed attempt.
+
+- **14b as built (the page, the app and the final pass; same plan).** Server: `9d3ef98` the page's tests read a pinned Monday (G3), `c3688e9` every dialog is a dialog (A1), `3b7e9c8` every control is a button, a link or a field (A2), `94c9376` names, landmarks and Settings' jump links (A3), `0afedff` statuses and alerts (A4), `3f147b9` the focus ring, accent text that reads, less motion (A5), `4ac480b` the "now" last call from the keyboard (A6, a test), `f5309f9` Settings → **Your data** (W1), `a35bac3` a reading that arrived late says so (W2), `ee6055b` a day weeks ahead gets its type from the calendar (W3, a test), `e0e1213` every scenario's tests exist (Q1), `c6dc786` the final pass of the rows (Q2), and the commit that adds this line (D-b). App (`flow_calendar_app`): `45f2ef5` the clock guard and the unit tests pinned (AA1), `d67e973` the connect screen, app settings and the update prompt named and announced (AA2), `d6c9ee7` the keyboard alone, the export and the pair against the Phase 13 server (AA3), `d09939d` the end-to-end files start at a pinned instant (AA4). No `server/src` file changed in 14b; no migration; no new dependency.
+  **M-G3: outcome A.** The whole web suite was green under a pinned Monday 9:00 on its first run (33 files, 1,068 tests): no file and no assertion changed. The page's 257 readings of the real clock in 14 files left the guard's list; `web/test/` is listed as `pin` while `web/test/setup.js` holds the pin.
+  **M-A1, in short** (by reading `web/src`): five dialog shells, not the three assumed (the forms' `Modal`, the voice dialog, the notifications panel of an older server, the bell's list, the Inbox), all now one shell (`Dialog.jsx`: a named `role="dialog"`, Tab kept inside, Escape as a tap outside, focus given back); click handlers on what was not a control: the Tasks row and the calendar's event and block boxes (now buttons, drawn as before), the backdrops and the calendar's empty column (left, each replaced by Escape or a button); signs as names (‹ › ✕ 🎤 + ✓, the swatches) and placeholder-only fields, now named in words; two unnamed navs; headings that skipped a level. Held by a walk of every view (`a11y.test.jsx`) and a scan of the source (`a11y-source.test.js`, `live-regions.test.jsx`).
+  **What the palette test found** (WCAG contrast, `palette.test.js`): text 15.71, 14.60, 13.18 on the three backgrounds; dim text 5.95, 5.53, 4.99; the accent as text 3.88, 3.61, 3.26, so accent-coloured words use `--accent-text` (`#887bec`: 5.47, 5.09, 4.59); text on an event's colour is black or white, whichever reads better (at least 4.5 over 500 seeded colours; white on yellow read 1.6). **Below the target and left, held at their measured value:** white on a danger badge 3.19 (a count beside a label); white on a primary button under the pointer 3.92 (4.86 at rest). **Not changed:** a field's border against its background, 1.42 (a field is told apart by its fill and its label; darkening the theme's borders is a redesign, not a fix).
+  **The clock guards at the end:** server none pending (14a); the page none pending; the app `PENDING_APP` 2: `test/components/AppSettings.native.test.jsx` (its snapshot's block is made when the file loads, before a test can pin the clock) and `test/e2e/app.spec.js` (not attempted: it runs on the suite's one shared server, started on the real clock for every file that uses it). Pinned in AA4: `assistant`, `home`, `focus`, `undo`, `projects`, `waiting`, `day`, `today`, `nudges`, `reach` (server and page started at a pinned instant, 12:15 or 9:00 UTC); `capture.spec.js` is listed as `window` (each reading only makes a title unique). The four cases that failed in the evening (`assistant` 58, `home` 146 and 183, `nudges` 321) pass under the pin, or, for `nudges` 321 against `old-13`, skip with the reason that a server from Phase 13 on says that last call too (the pair is for a server from before it). The whole end-to-end suite after AA4, one worker, with the `old-13` pair, in the evening: 210 passed, 38 skipped, none failed.
+  **Q1 and Q2.** Every scenario's row names tests that exist, by file and title (`scenario-docs.test.js`; 13 titles had drifted and were corrected in their rows). The rows: Implemented 262 → 272, Partial 120 → 110, Challenged 51 → 53, Deferred 6, Missing 2 → 0; every row still Partial is in the closing table of `REQUIREMENTS_TRACEABILITY.md` under what it waits for (the owner's check 32, Java 5, parked 23, a standing deviation 50).
+  **Built differently:** the voice dialog has no keyboard shortcut, so its end-to-end case opens it from its button by the keyboard; A6 and W3 are tests alone (the page was already right: the server's order puts **Start** first; a day weeks ahead already had its day-type menu); the run-through list of thirty was written with Q1, not here; the end-to-end files were run in groups of two to four rather than one at a time; existing tests that selected by an old name or element now select by the new one, and no assertion was dropped (the page's: listed per file in the commits of A2, A3 and A4, 24 of them for A3's names; the app's end-to-end files: 22, in AA3's commit).
+  **Not verified:** nothing of 14b has been tried with a real screen reader, TalkBack, large fonts, a phone, a desktop browser's real download folder, Home Assistant, a model, a Docker container or the owner's database. The device checklist of the plan (TalkBack; the largest font; the keyboard alone from the address bar; **Download my data** searched for a calendar password and the Home Assistant token) and the thirty scenarios below are open, every line unchecked.
 
 - **Scope:** export; retention jobs; daily backups and a restore drill in CI (start a server on a backup file); optional encryption of stored secrets; accessibility review of new views; performance benchmark at 200 tasks; deployment and operating-profile documentation; a behavioural run-through of all thirty scenarios on the owner's instance.
 - **Acceptance:** all thirty scenarios have an automated test and a recorded manual check.
@@ -412,3 +427,53 @@ Small, independent, and worth doing whenever a phase touches the file:
 | Timeout on model calls | `server/src/ai.js:64-90` (P1 adds it for captures) |
 | `DELETE /api/tasks/:id` answers 200 for an unknown id | `server/src/index.js:187-190` |
 | Calendar times drawn in the device's zone when it differs from the plan's (noted in P7; a nudge's times are written by the server on the plan's clock, and the phone's alarm is an instant, so nudges are not affected) | `web/src/utils.js` (`fmtWhen` and the calendar views) |
+
+## What is left when the roadmap is done
+
+Every phase of this roadmap has been built as far as it can be without the owner, a phone, Home Assistant, a model or Java. What follows is what remains. Nothing in it has been done by anyone.
+
+**1. The owner's hand-checks.** None has been run: nothing has ever been tried on a real Home Assistant, phone, model, container or the owner's database.
+
+- [ ] On a copy of the database: the manual check of each phase, P3 to P14 (each in its phase's entry above; P14's: no `flow-pre` copy is written, `backups/flow-daily-<today>.db` appears within a minute, every block keeps its id and time, `restore.mjs` on a second copy, `triggers.mjs` twice on the daily copy, an hour of the log read for titles and tokens, `plan.duration_ms` and a nudge pass before and after).
+- [ ] On the phone: the device checklist of each phase, P4 to P14, and TalkBack and the largest font on Today, a task's form and Settings.
+- [ ] With a keyboard on a computer: from the address bar to starting the recommended task, never touching the mouse; and **Download my data** in a desktop browser, the file searched for a calendar password and the Home Assistant token.
+- [ ] On Home Assistant: `ha-check.mjs`, all four parts; the eight checks of P7b in order; the signals checklist of `HOME_ASSISTANT.md` §6.5, which replaces every "assumed" there (a restart, one automation per sensor, `observed_at` in milliseconds).
+- [ ] With the model: the model checklist of P9. It gates the model's proposals for a project and the check of which event a draft may touch (parked item 5).
+- [ ] The thirty scenarios, in the run-through list above.
+- [ ] After four weeks of use: `node server/scripts/triggers.mjs` on a daily copy, and one line per parked item.
+- [ ] Copy `backups/` somewhere off the machine, by a tool of your own, if a lost disk must not lose Flow.
+
+**2. The owner's edits and releases.**
+
+- [ ] In `.github/workflows/ci.yml`: `PERF_STRICT=1` on the unit step (or a step running `npm run test:perf:strict`), and a zone matrix (`ZONE=America/New_York npm run test:zone`, then `test:zone:component`).
+- [ ] The app release (merged after the server release, a signed build from that commit, Settings → Updates on the phone), for every phase since P4.
+- [ ] Pushing the branches and merging them, in order.
+
+**3. Java, never built** (no JDK on the build machine; nothing native was compiled or edited). P4 A3, A4; P5 A3, A4; P6a A2's Java part; P6b A7, A8; AJ1 to AJ13 (`docs/APP.md` §8); TalkBack and large fonts on the widget, the quick-capture sheet and the notifications; the leftover notification plugin; the catch-up plan's native tasks. Until AJ1 and AJ2, the phone rings only what was known when the page last ran, and a button on a notification opens Flow. Phase 14 adds no Java task.
+
+**4. Parked, each with what reopens it:** the table "Parked, and what reopens each" above, rows 1 to 19 (rows 12 to 19 from Phases 13 and 14; row 13 reads `db_size` at 64 MB, not the 500 MB first planned).
+
+**5. Standing decisions, each taken by default and the owner's to overturn** (`ARCHITECTURE.md` §13 holds every phase's list; these have something measured against them or a real cost either way):
+
+- Whether **Clear** and **Clear all** of places should be undoable (today each is for good).
+- Phase 10 Decision 3: no time is reserved for chores.
+- Phase 11 Decision 2: what is learned moves the recommended start (the margin), never an estimate.
+- Phase 12a Decision 4: a remembered way rings "Leave by" as a typed one does.
+- Phase 13 D2 and D3: the last call rings during a task's own planned time when no session is running, in the words it has.
+- The two-hour freeze (Phase 14 D13): a fixed date does not push other work out of the next two hours.
+- Daily copies hold for a week what was cleared or forgotten (Phase 14 D3).
+- Readings from sensors kept a week after they stop being believed.
+- A Flow with no sign-in still starts (decision 3 of the first five).
+- While the daily copy fails, Settings → Your data says since when (the 14a fix pass's default).
+
+**6. Known and left, with the number where there is one.**
+
+- A fixed date can still be given up before a last call in the stress corpus: 27 of 281 give-ups, for two named causes (24 and 3), unexplained 0 (corpus numbers, not the owner's days).
+- False infeasibility on the stress corpus: at most 25 of 361 plans with a hard miss, at most 11 once minimum pieces are counted; none shown to be a planner fault (corpus numbers).
+- The benchmark's pass with fixed dates planned soon on 200 tasks is not built: on the 200-task fixture the case's first assertions cannot both hold (P14, the 14a fix pass); and a pass that asks the last call's questions asks them again at the next pass with nothing changed (43–46 ms against 13–16 ms, made-up rows, not judged). Both are for the next planner plan.
+- Two cases of `server/test/component/day.test.js` passed at a Saturday 23:30 and may not bite: "switching today to a day off moves today's work to tomorrow, and switching it back restores it" and "S-01 over HTTP: today is planned again from now, work stays in work hours, nothing at night".
+- A field's border against its background has a contrast of 1.42; white on a danger badge 3.19 and on a primary button under the pointer 3.92. The theme was not redesigned.
+- Test files still `pending` on a clock guard: the app's `test/components/AppSettings.native.test.jsx` and `test/e2e/app.spec.js` (`PENDING_APP` 2). The server's and the page's lists hold none.
+- The small fixes of "Fixes that can ship at any time" that no phase touched: `DELETE /api/tasks/:id` answering 200 for an unknown id; calendar times drawn in the device's zone when it differs from the plan's.
+- The restore command for Docker is written from the compose file and was not run in a container.
+- The export holds the whole file in memory (about 523 MB over the server's usual use for a 26 MB database, made-up rows); at 64 MB `db_size` reopens a paged export.

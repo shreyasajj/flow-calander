@@ -64,6 +64,14 @@ From P11 one more key, with no Settings row of its own: the switch is under Sett
 | `places.enabled` | on | boolean | Whether Flow keeps where events are (an event's `LOCATION` from its calendar, or **Where** on an event made in Flow) and remembers a way there per place (Phase 12a, `API.md` §4l). Shapes no window, but a change replans, because the ways it gives or takes are the planner's input. Off always clears: turned off by `PUT /api/profile` or by the page's switch (`POST /api/places/clear { all: true, locations: true }`), nothing more is stored and every stored location and remembered way is cleared for real, in the same request. On again: the next sync stores locations |
 | `signals.start_day` | on | boolean | Whether two of the owner's devices that agree start the day (Phase 12b, class `day.start_signals`, `API.md` §4m.3): two different devices of bed, phone and computer changed to "up" within 20 minutes, inside the waking hours (90 minutes before the night ends to 6 hours after), on a day not started, with day shape on. Does nothing until a `signals` token posts readings. Shapes nothing; a change plans nothing. Off stops starts and **keeps the readings** (they still quiet the speaker); it does not clear as `places.enabled` does |
 
+From P10 one more key, changed under *Tasks → Home* (**Change** beside the daily budget). It is not shaping (`NOT_SHAPING`): upkeep is shown on Today, never planned, so a change plans nothing (`API.md` §4j).
+
+| Key | Default | Range | What it changes |
+|---|---|---|---|
+| `upkeep.minutes` | 25 | 5–120, in fives | The daily budget for home upkeep: Today's few never pass what is left of it today (R-19-02) |
+
+Phase 14 adds no key: what is kept and for how long is not a setting (`README.md` "What is kept, and for how long"; `ARCHITECTURE.md` §12 item 93). `server/test/unit/profile-docs.test.js` holds that every key of `PROFILE_KEYS` has its row here.
+
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
 ### 2.1 Transitions between kinds of activity

@@ -46,12 +46,12 @@ How to read this document:
 | 26 | Next best action | – | – | Everything | P5 |
 | 27 | Reset My Day | Full replan from "now" on every write | – | Reset with completed work, recovery, undo | P6 |
 | 28 | Reviews | "What's my plan today?" quick ask | – | Morning, evening, weekly | P7, P11 (P11: the last seven days, when asked) |
-| 29 | UX | Calendar, task list, settings, offline read view | Mobile layout | Today dashboard, inbox, memory, project views, block kinds | P1, P5, P8 |
+| 29 | UX | Calendar, task list, settings, offline read view | Mobile layout | Today dashboard, inbox, memory, project views, block kinds | P1, P5, P8, P14 (built: every dialog a named dialog that keeps Tab and closes with Escape; every control named in words; landmarks and jump links in Settings; statuses and alerts; a focus ring and readable accent text, `ROADMAP.md` P14; TalkBack, large fonts and the native surfaces are the owner's and Java's; folds in Settings parked, row 19) |
 | 30 | Autonomy boundaries | Every AI result goes through a review form | – | Policy, audit, tiers | P1 (capture), P6, P9 |
 | 31 | Data model | 12 tables | Add-column upgrades | Versioned migrations, most entities | P1 onward |
-| 32 | Reliability, privacy, security | OIDC, rate limits, hashed sessions, offline read snapshot | Password login | Backups, idempotency, scoped credentials, export, retention | P1, P2, P14 |
+| 32 | Reliability, privacy, security | OIDC, rate limits, hashed sessions, offline read snapshot | Password login | Backups, idempotency, scoped credentials, export, retention | P1, P2, P14 (built: a checked copy every day, seven kept, and `restore.mjs`; `GET /api/export` and Settings → Your data; what is kept in one table, no setting; writes from other websites refused; every token POST safe to repeat, `ROADMAP.md` P14; parked: encryption of secrets, keys on other POSTs, loading an export, rows 14, 15 and 17) |
 | 33 | Explainability and undo | Health flags per task | – | Audit trail, explanations, undo | P5, P6 |
-| 34 | Performance and operations | Planner is fast and LLM-free | – | Observability, bounded queues | P1, P14 |
+| 34 | Performance and operations | Planner is fast and LLM-free | – | Observability, bounded queues | P1, P14 (built: log lines name an error by its kind only; `GET /api/status` `database`; one model call at a time for captures, five waiting; a judged benchmark script, `ROADMAP.md` P14; a failed request is a log line, not a counter; the benchmark's soon pass on 200 tasks not built) |
 | 35 | Tests and scenarios | Three server suites, UI suite, 100% combined line gate | 3 of 30 scenarios are partly true today (18, 20, 22) | 27 scenarios | per phase |
 
 ---
