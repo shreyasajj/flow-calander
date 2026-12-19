@@ -34,6 +34,10 @@ export const platform = {
   // Whether a `geo:` link hands a place to a maps app here (12a, Navigate on Today): true in the Flow
   // app's shell (it sets it) and in a phone's browser on Android; false on a desktop.
   navigate: phoneNavigates(globalThis.navigator?.userAgent),
+  // True inside the Flow app's Android shell (it sets it): Settings does not offer to download
+  // everything there (Phase 14, D21: a file download from the WebView was never seen to work, and a
+  // file of everything does not belong in a phone's downloads by accident).
+  shell: null,
 };
 
 export function setPlatform(patch) {

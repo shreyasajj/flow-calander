@@ -885,7 +885,7 @@ export default function App() {
         )}
         {shown === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} canAssistant={can.assistant === true} canPlaces={can.places === true} canSignals={can.signals === true} changed={undoCount} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} canAssistant={can.assistant === true} canPlaces={can.places === true} canSignals={can.signals === true} canExport={can.export === true} changed={undoCount} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}

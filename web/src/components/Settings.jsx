@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { speak } from '../speech.js';
-import { get, post, put, patch, del, serverOrigin } from '../api.js';
+import { get, getFile, post, put, patch, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
-import { timeAgo, describeReading } from '../utils.js';
+import { timeAgo, describeReading, localDay } from '../utils.js';
 import { platform } from '../platform.js';
 import DayShape from './DayShape.jsx';
 import Changes from './Changes.jsx';
@@ -792,6 +792,74 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
+/** Hands a file to the browser to save as `name`. */
+function save(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** "Saturday 5 January" of a day 'YYYY-MM-DD'. */
+const dayWords = (day) => {
+  const [y, m, d] = day.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  return `${date.toLocaleDateString([], { weekday: 'long' })} ${d} ${date.toLocaleDateString([], { month: 'long' })}`;
+};
+
+/**
+ * Settings → Your data (a server from 14a on, `can.export`): where the daily copies are, what a copy
+ * holds, and one button that takes everything away in one file (GET /api/export). While the last
+ * daily copy could not be written (GET /api/status `database.backup.ok` false, from the day it says),
+ * one sentence says so; nothing is said when all is well. Not the button inside the app's shell.
+ */
+function YourData() {
+  const [failingSince, setFailingSince] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    get('/status').then((s) => {
+      const backup = s.database?.backup;
+      setFailingSince(backup?.ok === false && backup.failing_since ? backup.failing_since : null);
+    }, () => {});
+  }, []);
+  const download = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const { blob, name } = await getFile('/export');
+      save(blob, name ?? `flow-export-${localDay(Date.now())}.json`);
+    } catch (e) {
+      setError(`Couldn't download your data: ${e instanceof TypeError ? 'Flow could not reach the server.' : e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-labelledby="settings-your-data">
+      <h2 id="settings-your-data" tabIndex={-1}>Your data</h2>
+      <p className="hint">
+        Flow keeps a copy of its database every day for a week, in the <code>backups</code> folder beside it.
+        {' '}A copy holds for up to a week what you removed that week.
+      </p>
+      {failingSince && <p className="hint warn" role="status">Flow has not been able to write its daily copy since {dayWords(failingSince)}. Check the room on the disk.</p>}
+      {!platform.shell && (
+        <>
+          <div className="inline-row">
+            <button type="button" className="btn" disabled={busy} onClick={download}>Download my data</button>
+          </div>
+          <p className="hint">One file you can read. Passwords and tokens are not in it.</p>
+        </>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
 /** A block's name for its link: its heading without the picture it starts with. */
 const blockName = (heading) => heading.textContent.replace(/^[^\p{L}]+/u, '');
 
@@ -828,7 +896,7 @@ function JumpLinks({ body }) {
   );
 }
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, canSignals = false, changed = 0 }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, canSignals = false, canExport = false, changed = 0 }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const body = useRef(null);
@@ -920,6 +988,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
         <ReachSection canNudges={canNudges} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
         <Changes buddies={buddies} refresh={refresh} notify={notify} changed={changed} />
+        {canExport && <YourData />}
       </div>
     </div>
   );

@@ -60,6 +60,25 @@ export async function api(path, options = {}) {
   return data;
 }
 
+/**
+ * A file from the server (a GET with the session, as api() sends it), read as it came: not through
+ * api()'s JSON. → { blob, name }, `name` from Content-Disposition, or null where the page cannot read
+ * that header (a page on another origin is not shown it). Throws as api() does.
+ */
+export async function getFile(path) {
+  const res = await fetch(apiUrl(path), { headers: authHeaders() });
+  if (res.status === 401) {
+    sessionEnded();
+    throw Object.assign(new Error('Unauthorized'), { status: 401 });
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code });
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? null;
+  return { blob: await res.blob(), name };
+}
+
 export const get = (path) => api(path);
 export const post = (path, body) => api(path, { method: 'POST', body });
 export const patch = (path, body) => api(path, { method: 'PATCH', body });

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
 import { installFakeServer, sampleData, fail, offline, placeRow, placesReply, DENTAL, readingRow, signalsReply } from '../fakeServer.js';
 import UndoBar from '../../src/components/UndoBar.jsx';
+import { setPlatform } from '../../src/platform.js';
 
 function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true }, dayInfo, settings } = {}) {
   const data = sampleData();
@@ -1111,5 +1112,124 @@ describe('<Settings> what Flow knows right now (a server from 12b on, can.signal
     await act(() => server.idle());
     expect(screen.queryByRole('group', { name: KNOWS })).toBeNull();
     expect(server.calls.some((c) => c.path.startsWith('/signals'))).toBe(false);
+  });
+});
+
+describe('Settings → Your data (a server from 14a on, can.export)', () => {
+  const COPIES = 'Flow keeps a copy of its database every day for a week, in the backups folder beside it.';
+  const CLEARED = 'A copy holds for up to a week what you removed that week.';
+  const FAILING = (day) => `Flow has not been able to write its daily copy since ${day}. Check the room on the disk.`;
+  const status = (backup) => ({ plan: {}, database: { bytes: 1761280, backup } });
+  const file = (body = '{"flow_export":1}', headers = { 'Content-Disposition': 'attachment; filename="flow-export-2030-01-07.json"' }) => () =>
+    new Response(body, { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
+  /** Settings with `canExport`; a saved file is caught where the page hands it to the browser. */
+  function withExport({ routes = {}, canExport = true } = {}) {
+    const data = sampleData();
+    const server = installFakeServer({ data, routes: { 'GET /status': status({ last_at: Date.now(), ok: true, kept: 7, failing_since: null }), ...routes } });
+    const saved = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function save() { saved.push({ name: this.download, href: this.href }); });
+    URL.createObjectURL = vi.fn(() => 'blob:flow-export');
+    URL.revokeObjectURL = vi.fn();
+    render(<Settings settings={data.settings} buddies={[]} auth={{ required: true, authenticated: true }} refresh={vi.fn()} notify={vi.fn()} canExport={canExport} />);
+    return { server, saved };
+  }
+  const block = () => screen.queryByRole('region', { name: 'Your data' });
+  const exports = (server) => server.calls.filter((c) => c.path === '/export');
+
+  afterEach(() => { delete URL.createObjectURL; delete URL.revokeObjectURL; });
+
+  it('with can.export the block shows its sentences and the button, at the foot of Settings', async () => {
+    const { server } = withExport();
+    await act(() => server.idle());
+    const region = block();
+    expect(within(region).getByText((_, el) => el?.textContent === `${COPIES} ${CLEARED}`)).toBeInTheDocument();
+    expect(within(region).getByRole('button', { name: 'Download my data' })).toBeInTheDocument();
+    expect(within(region).getByText('One file you can read. Passwords and tokens are not in it.')).toBeInTheDocument();
+    expect([...document.querySelectorAll('.settings-body > section')].at(-1)).toBe(region);
+    // All is well: nothing more is said.
+    expect(within(region).queryByText(/has not been able/)).toBeNull();
+  });
+
+  it('the button asks for the export once, with the session, and saves a file of the server\'s name', async () => {
+    localStorage.setItem('flow_token', 'tok-1');
+    const { server, saved } = withExport({ routes: { 'GET /export': file() } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(exports(server)).toHaveLength(1);
+    expect(exports(server)[0].headers['x-auth-token']).toBe('tok-1');
+    expect(saved[0]).toEqual({ name: 'flow-export-2030-01-07.json', href: 'blob:flow-export' });
+    expect(URL.createObjectURL.mock.calls[0][0]).toBeInstanceOf(Blob);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:flow-export');
+  });
+
+  it('a name the page cannot read (another origin) falls back to the day on this device', async () => {
+    const { saved } = withExport({ routes: { 'GET /export': file('{}', {}) } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].name).toBe('flow-export-2030-01-07.json'); // the pinned Monday of test/clock.js
+  });
+
+  it('a refusal is said as an alert and nothing is saved', async () => {
+    const { saved } = withExport({ routes: { 'GET /export': fail(403, 'Sign in with your password to download everything') } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    expect(await within(block()).findByRole('alert')).toHaveTextContent("Couldn't download your data: Sign in with your password to download everything");
+    expect(saved).toEqual([]);
+  });
+
+  it('a dropped connection is said as an alert and nothing is saved', async () => {
+    const { saved } = withExport({ routes: { 'GET /export': offline() } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    expect(await within(block()).findByRole('alert')).toHaveTextContent("Couldn't download your data: Flow could not reach the server.");
+    expect(saved).toEqual([]);
+  });
+
+  it('a session that ended is handed to the sign-in, and nothing is saved', async () => {
+    const ended = vi.fn();
+    window.addEventListener('flow:unauthorized', ended);
+    const { saved } = withExport({ routes: { 'GET /export': fail(401, 'Unauthorized') } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    expect(await within(block()).findByRole('alert')).toHaveTextContent("Couldn't download your data: Unauthorized");
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(saved).toEqual([]);
+    window.removeEventListener('flow:unauthorized', ended);
+  });
+
+  it('while the daily copy cannot be written, it says since when; once one is written, nothing', async () => {
+    const { server } = withExport({ routes: { 'GET /status': status({ last_at: Date.now(), ok: false, kept: 6, failing_since: '2030-01-05' }) } });
+    expect(await within(block()).findByText(FAILING('Saturday 5 January'))).toBeInTheDocument();
+    await act(() => server.idle());
+    cleanup();
+    const later = withExport({ routes: { 'GET /status': status({ last_at: Date.now(), ok: true, kept: 7, failing_since: null }) } });
+    await act(() => later.server.idle());
+    expect(within(block()).queryByText(/has not been able/)).toBeNull();
+  });
+
+  it('a server before the failed day was kept, or before the database was read, says nothing of it', async () => {
+    for (const reply of [status({ last_at: Date.now(), ok: false, kept: 6 }), { plan: {} }]) {
+      const { server } = withExport({ routes: { 'GET /status': reply } });
+      await act(() => server.idle());
+      expect(within(block()).queryByText(/has not been able/)).toBeNull();
+      expect(within(block()).getByRole('button', { name: 'Download my data' })).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it('against a server without can.export the block is not drawn and nothing is asked', async () => {
+    const { server } = withExport({ canExport: false });
+    await act(() => server.idle());
+    expect(block()).toBeNull();
+    expect(screen.queryByText(/Download my data/)).toBeNull();
+    expect(exports(server)).toEqual([]);
+    // The one reading of /status is the calendar feeds' own, as before.
+    expect(server.calls.filter((c) => c.path === '/status')).toHaveLength(1);
+  });
+
+  it('in the app\'s shell the button is not drawn; the sentences stay', async () => {
+    setPlatform({ shell: true });
+    const { server } = withExport();
+    await act(() => server.idle());
+    expect(within(block()).getByText((_, el) => el?.textContent === `${COPIES} ${CLEARED}`)).toBeInTheDocument();
+    expect(within(block()).queryByRole('button', { name: 'Download my data' })).toBeNull();
+    expect(within(block()).queryByText(/Passwords and tokens/)).toBeNull();
   });
 });

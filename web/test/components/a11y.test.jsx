@@ -76,7 +76,7 @@ function check(where) {
 
 const CAN = {
   undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true, loops: true,
-  waiting: true, memory: true, upkeep: true, energy: true, week: true, places: true, signals: true, assistant: true,
+  waiting: true, memory: true, upkeep: true, energy: true, week: true, places: true, signals: true, assistant: true, export: true,
 };
 const AUTONOMY = {
   levels: ['auto', 'notify', 'confirm'],
@@ -259,7 +259,7 @@ describe('Settings opens with jump links', () => {
     const blocks = [...body.querySelectorAll('section[aria-labelledby]')].map((s) => s.getAttribute('aria-labelledby'));
     const links = within(nav).getAllByRole('link');
     expect(links.map((a) => a.getAttribute('href'))).toEqual(blocks.map((id) => `#${id}`));
-    expect(links.map((a) => a.textContent)).toEqual(expect.arrayContaining(['Work hours', 'Day shape', 'Ways there', 'Time zone', 'Calendar feeds', 'When Flow is closed', 'Changes']));
+    expect(links.map((a) => a.textContent)).toEqual(expect.arrayContaining(['Work hours', 'Day shape', 'Ways there', 'Time zone', 'Calendar feeds', 'When Flow is closed', 'Changes', 'Your data']));
     for (const link of links) {
       await userEvent.click(link);
       const heading = document.getElementById(link.getAttribute('href').slice(1));
