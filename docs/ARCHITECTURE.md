@@ -356,6 +356,8 @@ OIDC, PKCE, origin checks and rate limits are kept as they are.
 | Nobody (a Flow with no sign-in) | Yes: a form, or a `fetch` in `no-cors` mode, could post to any route with a body Flow read as empty | The rule below (before Phase 14, nothing) |
 | `GET` | Yes | No `GET` changes the owner's data (`cross-site.test.js` CS3) |
 
+Not covered with no sign-in: a device on the same network, and a page that rebinds its own name to Flow's address (DNS rebinding), which the browser then treats as Flow's own page; both read and write everything. `CORS_ORIGINS=*` with no sign-in lets any page do the same. A sign-in closes all three.
+
 The rule (`server/src/cross-site.js`, mounted below `/api` before the body is read): a write (not `GET`, `HEAD` or `OPTIONS`) that carries an `Origin` header and whose `Content-Type` is absent, a form or `text/plain` is answered `403 { error: 'Invalid request origin', code: 'cross_site' }`. It never compares the origin with the host, so a reverse proxy that rewrites either cannot lock the owner out. Flow's page sends JSON, the voice upload an audio type, and tools and Home Assistant send no `Origin`; any other cross-site request needs a preflight, which CORS refuses. Held over every state-changing route in three servers (no sign-in, a password, OIDC with a cookie) by `server/test/component/cross-site.test.js`.
 
 ### 10.2 Privacy
