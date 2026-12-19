@@ -2,7 +2,9 @@
 // T3), read from docs/REQUIREMENTS_TRACEABILITY.md as signals-docs.test.js reads its document. Only the
 // requirement tables are judged by the row rules (a header of nine columns ending in Status); the
 // summary tables at the end are held to "no empty cell". And ROADMAP.md's "Parked, and what reopens
-// each" names every reading of src/triggers.js, so the list and the code cannot drift.
+// each" names every reading of src/triggers.js, so the list and the code cannot drift. Phase 14 (Q2,
+// docs/superpowers/plans/2026-12-22-phase-14.md), the final pass: no row is Missing, no cell promises
+// a phase that is over, and every row still Partial is placed once in the closing table.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -67,8 +69,8 @@ test('rule 1: every row\'s status starts with one of the six words', () => {
   assert.deepEqual(bad.map((r) => `${where(r)}: ${r.Status}`), []);
 });
 
-test('rule 2: no row is Missing unless its phase names P14', () => {
-  const bad = rows.filter((r) => r.Status.startsWith('Missing') && !/\bP14\b/.test(r.Phase));
+test('rule 2 (rule 7 of Phase 14): no row is Missing', () => {
+  const bad = rows.filter((r) => r.Status.startsWith('Missing'));
   assert.deepEqual(bad.map((r) => `${where(r)}: ${r.Phase}`), []);
 });
 
@@ -104,4 +106,33 @@ test('rule 6: ROADMAP.md holds "Parked, and what reopens each", naming every rea
   const next = rest.slice(1).search(/\n#{1,3} /);
   const section = next < 0 ? rest : rest.slice(0, next + 1);
   for (const id of TRIGGER_IDS) assert.ok(section.includes(`\`${id}\``), id);
+});
+
+test('rule 8: no Proposed-change cell names P14 or "next phase": nothing is promised to a phase that is over', () => {
+  const bad = rows.filter((r) => /\bP14\b|next phase/i.test(r['Proposed change']));
+  assert.deepEqual(bad.map((r) => `${where(r)}: ${r['Proposed change'].slice(0, 60)}`), []);
+});
+
+const GROUPS = [
+  'The owner\'s check on a real device, Home Assistant, model or database',
+  'Java not built',
+  'Parked, with its reading',
+  'A standing deviation the owner may overturn',
+];
+
+test('rule 9: the file ends with "Still partial, and what each waits for": every Partial row in exactly one of four groups, and no other row', () => {
+  const text = read('docs/REQUIREMENTS_TRACEABILITY.md');
+  const at = text.search(/\n## Still partial, and what each waits for\n/);
+  assert.ok(at >= 0, 'the section');
+  assert.ok(!/\n## /.test(text.slice(at + 1)), 'it is the last section');
+  assert.ok(text.trimEnd().split('\n').at(-1).startsWith('|'), 'the file ends with its table');
+  const table = all.at(-1);
+  assert.deepEqual(table.header, ['Group', 'ID', 'What it waits for']);
+  assert.deepEqual(table.rows.filter((r) => !GROUPS.includes(r.cells[0])).map((r) => `line ${r.line}: ${r.cells[0]}`), []);
+  assert.deepEqual(GROUPS.filter((g) => !table.rows.some((r) => r.cells[0] === g)), [], 'every group holds a row');
+  const ids = table.rows.map((r) => r.cells[1]);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'an id in one group only');
+  const partial = rows.filter((r) => r.Status.startsWith('Partial')).map((r) => r.ID);
+  assert.deepEqual(partial.filter((id) => !ids.includes(id)), [], 'a Partial row not placed');
+  assert.deepEqual(ids.filter((id) => !partial.includes(id)), [], 'a placed row that is not Partial');
 });
