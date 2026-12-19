@@ -461,7 +461,7 @@ Every phase of this roadmap has been built as far as it can be without the owner
 - Phase 12a Decision 4: a remembered way rings "Leave by" as a typed one does.
 - Phase 13 D2 and D3: the last call rings during a task's own planned time when no session is running, in the words it has.
 - The two-hour freeze (Phase 14 D13): a fixed date does not push other work out of the next two hours.
-- Daily copies hold for a week what was cleared or forgotten (Phase 14 D3).
+- Daily copies hold for a week, and the five copies from before upgrades for longer, what was cleared or forgotten (Phase 14 D3).
 - Readings from sensors kept a week after they stop being believed.
 - A Flow with no sign-in still starts (decision 3 of the first five).
 - While the daily copy fails, Settings → Your data says since when (the 14a fix pass's default).

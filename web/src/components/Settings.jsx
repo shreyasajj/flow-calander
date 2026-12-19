@@ -843,8 +843,9 @@ function YourData() {
     <section aria-labelledby="settings-your-data">
       <h2 id="settings-your-data" tabIndex={-1}>Your data</h2>
       <p className="hint">
-        Flow keeps a copy of its database every day for a week, in the <code>backups</code> folder beside it.
-        {' '}A copy holds for up to a week what you removed that week.
+        Flow keeps a copy of its database every day for a week, in the <code>backups</code> folder beside it,
+        {' '}and one from before each upgrade (the five newest).
+        {' '}What you remove stays in those copies until they are replaced.
       </p>
       {failingSince && <p className="hint warn" role="status">Flow has not been able to write its daily copy since {dayWords(failingSince)}. Check the room on the disk.</p>}
       {!platform.shell && (

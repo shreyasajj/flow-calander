@@ -1116,8 +1116,8 @@ describe('<Settings> what Flow knows right now (a server from 12b on, can.signal
 });
 
 describe('Settings → Your data (a server from 14a on, can.export)', () => {
-  const COPIES = 'Flow keeps a copy of its database every day for a week, in the backups folder beside it.';
-  const CLEARED = 'A copy holds for up to a week what you removed that week.';
+  const COPIES = 'Flow keeps a copy of its database every day for a week, in the backups folder beside it, and one from before each upgrade (the five newest).';
+  const CLEARED = 'What you remove stays in those copies until they are replaced.';
   const FAILING = (day) => `Flow has not been able to write its daily copy since ${day}. Check the room on the disk.`;
   const status = (backup) => ({ plan: {}, database: { bytes: 1761280, backup } });
   const file = (body = '{"flow_export":1}', headers = { 'Content-Disposition': 'attachment; filename="flow-export-2030-01-07.json"' }) => () =>
