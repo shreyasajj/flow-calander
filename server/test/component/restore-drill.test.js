@@ -20,7 +20,9 @@ import { KEEPS } from '../../src/retention.js';
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
-const TUESDAY_9 = MONDAY_9 + DAY;
+// 9:01: a minute past the seeded sample task's date (a day after Monday's start, to the millisecond),
+// so every server started here reads it as passed.
+const TUESDAY_9 = MONDAY_9 + DAY + 60 * 1000;
 const PASSWORD = 'drill-secret';
 const SCRIPTS = path.resolve(import.meta.dirname, '../../scripts');
 const OWNERS = KEEPS[0].tables;
@@ -77,10 +79,16 @@ const mergedCopy = (dir, into) => {
   db.close();
   return path.join(into, 'flow.db');
 };
-/** The first tick has written the nudges it will say (as many as `before` has); then nothing is pending. */
-async function ticked(server, before) {
-  const count = before['/api/nudges/pending'].nudges.length;
-  await waitFor(async () => (await server.api('/nudges/pending')).data.nudges.length === count, { what: 'the first tick\'s nudges' });
+/** The first tick's nudge pass is written (kv `nudges_at`, read beside the server, at or after `at`); then nothing is pending. */
+async function ticked(server, at) {
+  await waitFor(() => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return Number(db.prepare("SELECT value FROM kv WHERE key = 'nudges_at'").get()?.value) >= at;
+    } finally {
+      db.close();
+    }
+  }, { what: 'the first tick\'s nudge pass' });
   await quiet(server);
 }
 const restoreInto = (copy, dir) => execFileSync(process.execPath, [path.join(SCRIPTS, 'restore.mjs'), copy, dir], { encoding: 'utf8' });
@@ -135,8 +143,7 @@ test('back up, restore into a fresh directory and over a damaged one, start, com
     const name = `flow-daily-${new Date(TUESDAY_9).toISOString().slice(0, 10)}.db`;
     copy = await waitFor(() => fs.readdirSync(path.join(live, 'backups')).find((n) => n === name), { what: 'the day\'s copy' });
     // The nudges job runs after the day's job in the same pass: what it writes is read too.
-    await waitFor(async () => (await server.api('/nudges/pending')).data.nudges.length > 0, { what: 'the first tick\'s nudges' });
-    await quiet(server);
+    await ticked(server, TUESDAY_9);
     before = await readAll(server);
   } finally {
     await server.stop();
@@ -152,7 +159,7 @@ test('back up, restore into a fresh directory and over a damaged one, start, com
   assert.match(restoreInto(copyPath, fresh), /Start Flow\./);
   server = await start(fresh, TUESDAY_9);
   try {
-    await ticked(server, before);
+    await ticked(server, TUESDAY_9);
     assert.deepEqual(await readAll(server), before);
     // A change made after the restore, still in the -wal when the server stops.
     const r = await server.api('/tasks', { method: 'POST', body: { title: 'Made after the restore', duration_minutes: 15 } });
@@ -197,7 +204,7 @@ test('back up, restore into a fresh directory and over a damaged one, start, com
   for (const [f, bytes] of Object.entries(left)) assert.deepEqual(fs.readFileSync(path.join(aside, f)), bytes, f);
   server = await start(damaged, TUESDAY_9);
   try {
-    await ticked(server, before);
+    await ticked(server, TUESDAY_9);
     assert.deepEqual(await readAll(server), before);
   } finally {
     await server.stop();
