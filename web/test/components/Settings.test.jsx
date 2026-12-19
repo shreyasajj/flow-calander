@@ -1159,7 +1159,31 @@ describe('Settings → Your data (a server from 14a on, can.export)', () => {
     expect(exports(server)[0].headers['x-auth-token']).toBe('tok-1');
     expect(saved[0]).toEqual({ name: 'flow-export-2030-01-07.json', href: 'blob:flow-export' });
     expect(URL.createObjectURL.mock.calls[0][0]).toBeInstanceOf(Blob);
+  });
+
+  it('the file\'s address is let go a minute after the save, not at once (a browser may still be reading it)', async () => {
+    const timers = [];
+    const { saved } = withExport({ routes: { 'GET /export': file() } });
+    const later = vi.spyOn(globalThis, 'setTimeout');
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    timers.push(...later.mock.calls.filter(([, ms]) => ms === 60 * 1000));
+    later.mockRestore();
+    expect(timers).toHaveLength(1);
+    timers[0][0]();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:flow-export');
+  });
+
+  it('while the file is asked for, the button says so and cannot be pressed again', async () => {
+    let answer;
+    const { server } = withExport({ routes: { 'GET /export': () => new Promise((resolve) => { answer = resolve; }) } });
+    await userEvent.click(within(block()).getByRole('button', { name: 'Download my data' }));
+    const busy = await within(block()).findByRole('button', { name: 'Preparing…' });
+    expect(busy).toBeDisabled();
+    answer(file()());
+    expect(await within(block()).findByRole('button', { name: 'Download my data' })).toBeEnabled();
+    expect(exports(server)).toHaveLength(1);
   });
 
   it('a name the page cannot read (another origin) falls back to the day on this device', async () => {

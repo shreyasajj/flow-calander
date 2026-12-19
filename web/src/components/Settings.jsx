@@ -792,7 +792,7 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-/** Hands a file to the browser to save as `name`. */
+/** Hands a file to the browser to save as `name`; its address is let go a minute later, not while the browser may still read it. */
 function save(blob, name) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -801,7 +801,7 @@ function save(blob, name) {
   document.body.append(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
 }
 
 /** "Saturday 5 January" of a day 'YYYY-MM-DD'. */
@@ -851,7 +851,7 @@ function YourData() {
       {!platform.shell && (
         <>
           <div className="inline-row">
-            <button type="button" className="btn" disabled={busy} onClick={download}>Download my data</button>
+            <button type="button" className="btn" disabled={busy} onClick={download}>{busy ? 'Preparing…' : 'Download my data'}</button>
           </div>
           <p className="hint">One file you can read. Passwords and tokens are not in it.</p>
         </>
