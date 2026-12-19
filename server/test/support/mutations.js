@@ -1771,7 +1771,7 @@ export const MUTATIONS = {
   },
   'P14 B-3 the removal also takes flow-pre files': {
     file: 'backup-properties.test.js',
-    edits: [['src/backup.js', '        for (const old of dailyCopies(dir).slice(DAILY_KEPT)) fs.rmSync(path.join(dir, old.name));', '        for (const old of dailyCopies(dir).slice(DAILY_KEPT)) fs.rmSync(path.join(dir, old.name));\n        for (const f of fs.readdirSync(dir).filter((n) => n.startsWith(\'flow-pre-\'))) fs.rmSync(path.join(dir, f));']],
+    edits: [['src/backup.js', '.slice(DAILY_KEPT - 1)) fs.rmSync(path.join(dir, old.name));', '.slice(DAILY_KEPT - 1)) fs.rmSync(path.join(dir, old.name));\n        for (const f of fs.readdirSync(dir).filter((n) => n.startsWith(\'flow-pre-\'))) fs.rmSync(path.join(dir, f));']],
     must: ['the day\'s copy over 30 seeds × 40 days: the copy is the database, a good copy is never lost to a bad one, seven at most, one message per run without a copy'],
     messages: ['BK3: '],
   },
@@ -1789,6 +1789,11 @@ export const MUTATIONS = {
     file: 'restore.test.js',
     edits: [['scripts/restore.mjs', "    if (fs.statSync(`${copy}-wal`, { throwIfNoEntry: false })?.size > 0) fs.copyFileSync(`${copy}-wal`, `${staging}-wal`);\n", '']],
     must: ['a copy with unmerged changes beside it (-wal) is put back with them'],
+  },
+  'P14 D-1 a day before the one done is skipped': {
+    file: 'component/startup.test.js',
+    edits: [['src/index.js', '  if (done === day) return;', '  if (done != null && day <= done) return;']],
+    must: ['after one start with the clock far ahead, the day\'s job runs again on the right day'],
   },
   'P14 X-1 calendar_sources.password is exported': {
     file: 'export.test.js',

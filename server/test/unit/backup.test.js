@@ -72,6 +72,17 @@ test('eight days: the oldest goes after the new one checked', async () => {
   db.close();
 });
 
+test('copies dated ahead by a wrong clock never push out the copy just written', async () => {
+  const db = live();
+  const dir = path.join(temp(), 'backups');
+  // A clock a year ahead for a week: seven copies dated then.
+  for (let d = 400; d < 407; d++) await backupIfDue(db, NOW + d * DAY, { dir, day: dayOf(d) });
+  const out = await backupIfDue(db, NOW, { dir, day: dayOf(0) });
+  assert.equal(out.wrote, `flow-daily-${dayOf(0)}.db`);
+  assert.deepEqual(dailyCopies(dir).map((c) => c.day), [406, 405, 404, 403, 402, 401, 0].map(dayOf));
+  db.close();
+});
+
 test('a copy that does not check is removed and the seven before it stay', async () => {
   const db = live();
   const dir = path.join(temp(), 'backups');

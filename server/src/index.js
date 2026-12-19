@@ -865,12 +865,14 @@ const { tickMs, syncEveryMs } = tickOptions(process.env);
  * The day's job: once per owner's day, the day's copy (backup.js), then what is kept is kept within
  * its bounds (retention.js). If the copy could not be written the deletes still run: they remove only
  * Flow's by-products past their bounds, as before any daily copy existed, and a full disk must not
- * also stop the journal from shrinking. A day already done, or one before it (review L1): one kv read.
+ * also stop the journal from shrinking. A day already done: one kv read.
  */
 async function dailyIfDue(now) {
   const day = dayOf(now, profileValues(db).rollover);
   const done = getKv(db, 'daily_day');
-  if (done != null && day <= done) return;
+  // Only the day already done is skipped: after a start with the clock far ahead, the right day runs
+  // again. The copy dated ahead keeps one of the seven slots until its date (backup.js).
+  if (done === day) return;
   await backupIfDue(db, now, { dir: path.join(path.dirname(db.name), 'backups'), day, tell: (sentence) => notify(sentence, 'warning') });
   keepWithinBounds(db, now);
   uncounted(db, () => setKv(db, 'daily_day', day));

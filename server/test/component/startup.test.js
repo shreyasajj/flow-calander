@@ -295,6 +295,42 @@ test('the day\'s job runs once on the first tick and not again that day; on the 
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('after one start with the clock far ahead, the day\'s job runs again on the right day', async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const dataDir = tempDir();
+  const dir = path.join(dataDir, 'backups');
+  const marked = () => {
+    const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    try {
+      return Boolean(db.prepare("SELECT 1 FROM kv WHERE key = 'nudges_armed_at'").get());
+    } finally {
+      db.close();
+    }
+  };
+  /** Started at `at`, stopped once its first tick has run every job (the nudges job is the last). */
+  const runAt = async (at) => {
+    if (fs.existsSync(path.join(dataDir, 'flow.db'))) {
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      db.prepare("DELETE FROM kv WHERE key = 'nudges_armed_at'").run();
+      db.close();
+    }
+    const s = await startServer({ ...pinnedClock(at), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+    try {
+      await waitFor(marked, { what: 'the first tick' });
+    } finally {
+      await s.stop();
+    }
+  };
+  try {
+    await runAt(MONDAY_9 + DAY);
+    await runAt(MONDAY_9 + 400 * DAY);
+    await runAt(MONDAY_9 + 2 * DAY);
+    assert.ok(fs.existsSync(path.join(dir, 'flow-daily-2030-03-06.db')), `Wednesday's copy is written (${fs.readdirSync(dir).join(', ')})`);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('a start writes the day\'s copy on its first tick; a second start the same day writes none; the status says when (B1)', async () => {
   const dataDir = tempDir();
   const dir = path.join(dataDir, 'backups');

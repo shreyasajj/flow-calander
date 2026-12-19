@@ -117,8 +117,9 @@ export async function backupIfDue(db, now, { dir, day, copy = (source, file) => 
         fs.chmodSync(part, 0o600);
         fs.renameSync(part, target);
         wrote = name;
-        // Only after a new copy checked: the oldest past the seven go.
-        for (const old of dailyCopies(dir).slice(DAILY_KEPT)) fs.rmSync(path.join(dir, old.name));
+        // Only after a new copy checked: the oldest past the seven go, never the copy just written
+        // (copies dated ahead by a wrong clock sort first and keep their slots until their dates).
+        for (const old of dailyCopies(dir).filter((c) => c.name !== name).slice(DAILY_KEPT - 1)) fs.rmSync(path.join(dir, old.name));
       }
     }
   } catch (e) {
