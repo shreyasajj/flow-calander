@@ -854,6 +854,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 /* ---------- Focus and motion ---------- */
 /* What the keyboard is on is always drawn: a ring on every focusable thing (fields keep their border too). */
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* A box with an outline of its own (at risk, running) draws the ring instead while it has the keyboard. */
+.cal-item.block.at-risk:focus-visible, .cal-item.event.at-risk:focus-visible, .block.running:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 /* Asked for less motion, nothing pulses or slides. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

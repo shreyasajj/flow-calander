@@ -47,6 +47,17 @@ describe('the palette of styles.css', () => {
     expect(css).toMatch(/(^|\n):focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)/);
   });
 
+  it('no outline of its own hides the ring: a selector that sets one has its own :focus-visible rule', () => {
+    // A rule with a class (or more) outranks the bare :focus-visible, so its outline would be drawn
+    // instead of the ring; an element alone (input, select, textarea) does not outrank it.
+    const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sels: sel.split(',').map((s) => s.trim()), body }));
+    const ringed = new Set(rules.filter((r) => /outline:\s*2px solid var\(--focus\)/.test(r.body)).flatMap((r) => r.sels));
+    const outlined = rules.filter((r) => /(^|[;\s])outline:/.test(r.body)).flatMap((r) => r.sels)
+      .filter((s) => !s.includes(':focus-visible') && /[.#:[]/.test(s));
+    expect(outlined.length).toBeGreaterThan(0);
+    expect(outlined.filter((s) => !ringed.has(`${s}:focus-visible`))).toEqual([]);
+  });
+
   // Every colour written out in styles.css outside :root, where it is drawn, on what, and what it needs.
   // kind: 'text' (4.5 on each `on`), 'mark' (a border or fill that is not the only sign of anything:
   // no ratio needed), 'shade' (a shadow or a tint under text that keeps its own colour).
