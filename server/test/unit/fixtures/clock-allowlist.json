@@ -1,5 +1,15 @@
 {
   "files": {
+    "server/test/support/clock.js": {
+      "uses": 1,
+      "why": "pin",
+      "note": "the pin itself: runningFrom reads the shared timer (performance.timeOrigin plus performance.now) only to run a pinned clock on at the real pace from the pinned instant"
+    },
+    "server/test/support/pinned-clock.mjs": {
+      "uses": 1,
+      "why": "pin",
+      "note": "the pin itself, loaded into a server process: the same shared timer, read only to run the pinned clock on from FLOW_TEST_NOW"
+    },
     "server/test/unit/pinned-clock.test.js": {
       "uses": 5,
       "why": "pin",

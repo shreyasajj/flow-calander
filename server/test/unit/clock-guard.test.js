@@ -16,6 +16,7 @@ const PENDING_SERVER = 0;
 const WHY = new Set(['window', 'pin', 'pending']);
 // Spelt in two parts, so this file's own examples are not uses of the clock.
 const D = 'Date';
+const P = 'performance';
 
 /** `text` without its comments; strings and their contents are kept, so a use inside one counts. */
 export function withoutComments(text) {
@@ -47,9 +48,9 @@ export function withoutComments(text) {
   return out;
 }
 
-const USE = /new Date\(\s*\)|\bDate\.now\b/g;
+const USE = /new Date\(\s*\)|\bDate\.now\b|\bperformance\.timeOrigin\b/g;
 
-/** The lines (1-based) of each reading of the real clock in `text`: `new Date()` with nothing between the brackets, or `Date.now`, called or passed. */
+/** The lines (1-based) of each reading of the real clock in `text`: `new Date()` with nothing between the brackets, `Date.now`, called or passed, or `performance.timeOrigin`. */
 export function usesOf(text) {
   const lines = [];
   withoutComments(text).split('\n').forEach((line, i) => {
@@ -113,6 +114,10 @@ test(`${D}.now passed as a function is a use`, () => {
 
 test(`new ${D}(2027, 0, 4) is not a use; new ${D}() is, on its line`, () => {
   assert.deepEqual(usesOf(`const a = new ${D}(2027, 0, 4);\nconst b = new ${D}(x);\n\nconst c = new ${D}( );`), [4]);
+});
+
+test(`${P}.timeOrigin is a use: added to performance.now it is the real clock`, () => {
+  assert.deepEqual(usesOf(`const a = performance.now();\nconst b = ${P}.timeOrigin + performance.now();`), [2]);
 });
 
 test('a use inside a string is still a use; a // inside a string starts no comment', () => {

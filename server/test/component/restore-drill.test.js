@@ -115,7 +115,8 @@ test('back up, restore into a fresh directory and over a damaged one, start, com
     await post('/upkeep', { name: 'Water the plants', every_days: 3, max_days: 5, minutes: 10 });
     await put(`/day/${new Date(MONDAY_9 + 4 * DAY).toISOString().slice(0, 10)}/profile`, { day_profile_id: 'day_off' });
     const block = (await server.api('/schedule')).data.blocks.find((b) => b.task_id === dated.id);
-    if (block) await server.api(`/blocks/${block.id}`, { method: 'PATCH', body: { pinned: true } });
+    assert.ok(block, 'the dated task has a block to pin');
+    await must('PATCH', `/blocks/${block.id}`, { locked: true });
     await post('/focus/start', { task_id: dated.id });
     await post('/focus/stop', {});
     await post('/signals', { signals: [{ key: 'presence.home', value: 'home' }] });

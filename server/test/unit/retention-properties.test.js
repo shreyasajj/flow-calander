@@ -2,7 +2,10 @@ process.env.TZ = 'UTC';
 // Corpus (Phase 14, R1): the day's deletes over seeded databases with rows of every kind at ages
 // from 0 to 400 days. Each property is stated so it can fail and judged against the database as it
 // was before the job (RT1 to RT6). One in-memory database per seed, closed before the next; one
-// statement per SQL text per database (statements.js).
+// statement per SQL text per database (statements.js). RT6's copy is SQLite's own image of the
+// database (db.serialize()), not B1's copy (backup.js): the real path, a daily copy written to a
+// file before the job's deletes and put back by the restore command, is the restore drill's step 7
+// (test/component/restore-drill.test.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
