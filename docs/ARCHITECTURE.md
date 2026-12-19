@@ -340,11 +340,23 @@ Multi-device consistency: the server is authoritative. Rows carry `version`; a w
 | No scoped credentials | `api_tokens`: named, hashed, with scopes (`say`, `capture`, `read`, `signals`, `notify`), last-used time, revocation. Shown once at creation | P2 (done) |
 | Open API when no auth is configured | Unchanged for loopback and private use; the UI shows a standing warning, and integration tokens cannot be created on an open server. The owner decided it does not refuse to start (§13 item 3); it logs a warning at every start | P2 (done) |
 | `GET /api/buddies` returns secrets | Secret returned only at creation | P2 (done) |
-| CalDAV passwords and buddy secrets in clear text | Optional encryption of secret columns with a key from `FLOW_SECRET_KEY`; without the key, behaviour is as today | P14 |
+| CalDAV passwords and buddy secrets in clear text | **Deferred** (Phase 14, candidate 5): a key in the environment protects only a database file that leaks alone; it lives beside the file in the same compose file and the same backups, adds a value to keep and a restore that fails without it, and every secret it would protect can be typed in once more. Built instead: the export holds no secret; the daily copies are written readable by their owner only; `README.md` says what to protect. Reopens if backups are kept where others can read them, or Flow moves to a shared host | P14 (deferred) |
 | `PUT /api/settings` stores arbitrary keys | Known keys only, with value validation; a refused save names every field and changes nothing | P4 (done) |
 | Server fetches user-supplied URLs | Accepted for a single-owner server; documented | – |
 
 OIDC, PKCE, origin checks and rate limits are kept as they are.
+
+**A write from another website (Phase 14, S2), route by route.** Who can send a write to Flow from a page of another site:
+
+| Who is calling | Sent by a browser on its own? | Held by |
+|---|---|---|
+| A session in `x-auth-token` (password, app) | No: a page of another site cannot set the header without a preflight, which CORS refuses | Nothing more needed |
+| An integration token (`Authorization: Bearer`) | No | Scopes; nothing more needed |
+| A browser cookie (Authelia) | Yes | `safeRequest` (Flow's own origin, or no origin with a JSON body), and the rule below over every route |
+| Nobody (a Flow with no sign-in) | Yes: a form, or a `fetch` in `no-cors` mode, could post to any route with a body Flow read as empty | The rule below (before Phase 14, nothing) |
+| `GET` | Yes | No `GET` changes the owner's data (`cross-site.test.js` CS3) |
+
+The rule (`server/src/cross-site.js`, mounted below `/api` before the body is read): a write (not `GET`, `HEAD` or `OPTIONS`) that carries an `Origin` header and whose `Content-Type` is absent, a form or `text/plain` is answered `403 { error: 'Invalid request origin', code: 'cross_site' }`. It never compares the origin with the host, so a reverse proxy that rewrites either cannot lock the owner out. Flow's page sends JSON, the voice upload an audio type, and tools and Home Assistant send no `Origin`; any other cross-site request needs a preflight, which CORS refuses. Held over every state-changing route in three servers (no sign-in, a password, OIDC with a cookie) by `server/test/component/cross-site.test.js`.
 
 ### 10.2 Privacy
 
@@ -375,15 +387,17 @@ OIDC, PKCE, origin checks and rate limits are kept as they are.
 - **What would reopen a parked item (Phase 13).** `server/scripts/triggers.mjs` reads a copy of the database into memory and never opens the file (a Flow database is in WAL mode, and even a read-only open would leave a `-wal` and a `-shm` beside it), and refuses a copy whose write-ahead log beside it holds changes (one taken while a server ran). It prints counts and named thresholds only: no task title, location, memory or note text. Nothing is written or sent; it is run by hand, never by the server.
 - Not collected at all: keystrokes, screenshots, document contents, credentials. No collector is installed anywhere by Flow; signals arrive only from sources the owner configures.
 - Logs contain ids, counts, durations and error classes; never capture text, memory content or tokens. A journal line about a memory names no words of it.
-- Retention: signals: 12 hours believed, a week kept after that (12b, the hourly job `signals`; not a setting). Per-table retention settings for the rest (journal 1 year, plans last 20, by default), applied by a daily tick job, are P14.
-- Export: `GET /api/export` returns a consistent copy of the database and a JSON rendering (P14). Database backups exist from P1.
+- Retention (Phase 14, as built; no setting): what the owner said, did and timed is never deleted by a clock. Flow's own records keep fixed bounds, in one table (`server/src/retention.js` `KEEPS`, printed in `README.md`): the list of changes 90 days, and over 5,000 lines the oldest past 28 days go; undo images 7 days; what Flow said 90 days after its time; the last 20 plans; sensor readings 12 hours believed and a week kept (the hourly job `signals`). No bound goes below what `triggers.js` reads (28 days of changes, nudges and sessions; the last 20 plans), held by `retention-properties.test.js` against floors with a twin. The deletes run once a day, in the tick's `daily` job (below, §11).
+- **Copies hold what was cleared.** The day's copy (`backups/flow-daily-<day>.db`, seven kept) is the whole database: for up to a week it still holds what the owner cleared or told Flow to forget in that week (a place, a reading, a memory), and every copy holds the calendar passwords, buddy secrets and the Home Assistant token. `README.md` (Backup, What to protect) says so; the copies are written readable by their owner only.
+- Export (Phase 14, as built): `GET /api/export`, a full sign-in only, returns one JSON file of every table of the owner's as stored, in one transaction, without calendar addresses and sign-ins, buddy secrets, token fingerprints, the feed token, the password check, the Home Assistant token and Flow's bookkeeping, each named in the file under `left_out` (`server/src/export.js`, `API.md` §4n.1). It cannot be loaded back; a copy is the way to restore. Database backups before an upgrade exist from P1; the daily copy from P14.
 
 ---
 
 ## 11. Operations
 
 - `GET /api/health` stays public and minimal. A new authenticated `GET /api/status` (P1, extended by later phases) reports: schema version, pending and oldest capture, last model call latency and error, last plan duration and age, due and failed notifications, per-integration last success.
-- Queues are bounded: at most five captures per tick, one model call at a time, capped retries with backoff.
+- Queues are bounded: at most five captures per tick, capped retries with backoff, and one model call at a time for captures (Phase 14, S3: `server/src/one-at-a-time.js`; the capture routes and the tick's pass go through one gate with at most five waiting; a thought not taken stays `pending` and the tick sorts it, oldest first).
+- **The day's job (Phase 14).** At the tick's first pass after the day begins (the day by the profile's rollover; kv `daily_day`), Flow writes the day's copy (`server/src/backup.js`: SQLite's online backup to `backups/flow-daily-<day>.db.part`, checked, renamed, mode 600, the newest seven kept; the result in kv `backup_last`, shown under `GET /api/status` `database`), then deletes what is past its bound (`keepWithinBounds`, §10.2). The copy is taken before the deletes, so the day's copy holds what that day's deletes removed. A copy that fails says one message, once until a copy is written. Restore is a script run with the server stopped (`server/scripts/restore.mjs`; `README.md`, Restore).
 - Scheduling cost is recorded per plan (`plans.duration_ms`) so the trigger in `docs/SCHEDULING.md` §10 can be evaluated from real data.
 - No metrics server, no tracing. One person reads one status endpoint.
 

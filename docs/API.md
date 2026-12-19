@@ -1559,6 +1559,57 @@ A reading's value appears only in the `signals` table and in `GET /api/signals` 
 
 ---
 
+## 4n. P14a: the daily copy, the export, and the server's edges (built, firm)
+
+No schema change. Everything here is additive; a client ignores what it does not know.
+
+### 4n.1 New: `GET /api/export` (everything of the owner's in one file)
+
+A full sign-in only: no token scope lists it, so every integration token gets `403`, and no credential `401`. It writes nothing.
+
+`200`, `Content-Type: application/json`, `Content-Disposition: attachment; filename="flow-export-<day>.json"` (`<day>` the server's local date), `Cache-Control: no-store`, no CORS header. The body:
+
+```json
+{ "flow_export": 1, "schema_version": 21, "exported_at": 1898931600000, "zone": "Europe/Paris",
+  "tables": { "tasks": [ { "id": "…", "title": "…" } ], "capture_items": [ { "capture_id": "…", "entity_id": "…" } ] },
+  "left_out": [ { "table": "calendar_sources", "column": "password", "why": "…" }, { "table": "sessions", "why": "…" } ] }
+```
+
+- `tables` holds every row of each exported table as stored (JSON columns stay text), in the order written. Whole: `tasks`, `projects`, `checkpoints`, `events`, `event_series`, `series_exceptions`, `captures`, `capture_items`, `memories`, `upkeep_items`, `day_energy`, `places`, `learned`, `focus_sessions`, `schedule_blocks`, `profile`, `day_profiles`, `availability_windows`, `weekday_profiles`, `day_overrides`, `day_windows`, `day_state`, `transition_costs`, `journal`, `nudges`, `signals`. A thought and what it became are linked: `capture_items.entity_id` is the task's (or event's) id.
+- Without some columns: `calendar_sources` without `url`, `username`, `password` (a feed's address is often itself the secret); `buddies` without `secret`; `api_tokens` without `hash`. `settings`: the row `app` only (the settings as stored); the feed token, the password check, the Home Assistant token and the seed flag are left out.
+- Left out whole, each with its sentence in `left_out`: `sessions`, `kv`, `plans`, `journal_changes`, `journal_open`, `nudge_deliveries`, `pushed_blocks`, `notifications`, `schema_migrations`.
+- One reading: every table is read in one transaction. Two requests give two equal files but for `exported_at`. It cannot be loaded back (D8); to move or restore Flow, use a copy (README, Restore).
+
+### 4n.2 Changed: `GET /api/status` gains `database`
+
+```json
+"database": { "bytes": 1761280, "backup": { "last_at": 1898931600000, "ok": true, "kept": 7 } }
+```
+
+`bytes` is the database's pages times their size. `backup` is the last attempt at the day's copy: `last_at` when it was tried (`null` before the first), `ok` whether it was written and checked (`null` before the first), `kept` how many daily copies were in `backups/` then. A failed copy also leaves one message in the list of messages, once until a copy is written: "Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk." (level `warning`).
+
+### 4n.3 Changed: a reading that arrived long after it changed carries `late_minutes`
+
+In `GET /api/signals` (§4m.2), a reading received 20 minutes or more (`AGREE_MS`) after its `observed_at` carries `late_minutes`: whole minutes between the two. A reading received sooner carries no such key. Nothing is stored for it, and nothing Flow does by itself depends on it.
+
+### 4n.4 Changed: a write from another website is refused (`403 cross_site`)
+
+On every route below `/api`, also when Flow has no sign-in, a request that a browser could send from another site without asking first is refused before its body is read:
+
+```json
+403 { "error": "Invalid request origin", "code": "cross_site" }
+```
+
+That is a write (not `GET`, `HEAD` or `OPTIONS`) that carries an `Origin` header and whose `Content-Type` is a form (`application/x-www-form-urlencoded`, `multipart/form-data`), `text/plain`, or missing. The origin is never compared with the host, so a reverse proxy cannot lock the owner out. Flow's page (JSON), the voice upload (an audio type), the Android app, Home Assistant and command-line tools (no `Origin`) are not affected.
+
+### 4n.5 Changed: `GET /api/today` `can` gains `export: true`
+
+A client shows the download of §4n.1 only with `can.export`; an older server sends no such key.
+
+### 4n.6 How the web UI and the app use these
+
+Not yet (14b): Settings → Your data with **Download my data**, and the line of a late reading. The Android app does not show the export (D21).
+
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
 
 All return the envelope when called by voice surfaces; the UI reads the structured part.

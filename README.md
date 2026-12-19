@@ -190,6 +190,17 @@ Your tasks and settings live in the `flow-data` volume and survive updates. The 
 - **What would make Flow build the parked items** (better search, a smarter planner, learned session lengths and the rest) is listed in [docs/ROADMAP.md](docs/ROADMAP.md), "Parked, and what reopens each". After about four weeks of use, read it from your own data: stop the server first, then copy `flow.db` out of the data volume with `cp` (or, without stopping it, make the copy with `sqlite3 flow.db ".backup 'copy.db'"`), and run `node server/scripts/triggers.mjs /path/to/the-copy.db`. It reads the copy into memory without opening the file, prints numbers only (no title, name or note), and writes nothing beside it and sends nothing; it refuses a copy with unmerged changes in a `-wal` file beside it (one taken while the server ran). **Not verified:** it has been tried only on test files of made-up rows, never on a real database.
 - **For anyone running the tests:** a time zone other than UTC has two scripts of its own (`ZONE=America/New_York npm run test:zone`, then `test:zone:component`), as under Tests.
 
+**What you will notice after the update that brings Phase 14.** It does not change the database (no new schema, so no `flow-pre` copy is written), and an older image still opens the database it leaves. No block moves, and nothing Flow plans or says changes.
+
+- **A copy every day.** Within the first minute after the update, Flow writes `backups/flow-daily-<today>.db` beside the database, checks it, and from then on writes one a day, keeping the newest seven. The `flow-pre-v…` copies are untouched. The disk now needs room for about 13 copies of the database (seven daily, five before an upgrade, and the one being written), not 6. See [Backup](#backup).
+- **The list of changes keeps more when it is long.** Over 5,000 lines, the oldest lines past 28 days go (they went past 7 days before).
+- **A write from another website is refused** with `403`, also on a Flow with no sign-in. Flow's own page, the Android app, Home Assistant and command-line tools are not affected.
+- **Two thoughts sent at the same moment are sorted one after the other**, not both at once; the second may answer "I'll sort it out in a moment".
+- **The log names an error by its kind only**, never by its message.
+- **`GET /api/status` gains `database`**: the database's size and the last daily copy.
+- **For anyone running the tests:** the judged performance run is `npm run test:perf:strict --prefix server`.
+- **Not verified:** none of this has been tried on your database, your disk or a real device; the copies, the restore and the export were tried only on test files of made-up rows.
+
 **Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
 **Going back to an older version:**
@@ -203,6 +214,39 @@ docker compose up -d
 ```
 
 Anything added after the backup was taken is not in it. An older Flow refuses to open a database written by a newer one ("This database was written by a newer Flow (schema N)") instead of damaging it; restore a backup as above.
+
+### Backup
+
+Flow copies its database once a day, by itself. At the first pass after the day begins it writes `backups/flow-daily-<day>.db` beside `flow.db` in the data volume (`/data/backups` in Docker), with SQLite's online backup, so the server keeps answering; it then checks the copy (SQLite's quick check passes and Flow's own tables are there; a copy over 256 MB has only its header read) before counting it, and only then removes the oldest past the newest **seven**. A copy that fails its check is deleted and the seven already kept stay. If a day's copy cannot be written (a full disk, a folder that cannot be written), Flow says so once in its list of messages ("Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk.") and tries again the next day; `GET /api/status` shows the last copy under `database.backup`. There is no setting.
+
+- **Room.** Keep room for about 13 copies of the database: seven daily, the five kept before an upgrade, and the one being written.
+- **What a copy holds.** Everything in `flow.db`, the calendar passwords, buddy secrets and the Home Assistant token included (see What to protect under [Configuration](#configuration)). For up to a week a copy also holds what you cleared or told Flow to forget in that week: a place cleared, a sensor reading, a memory deleted. Delete the copies if that matters.
+- **A lost disk.** The copies sit on the same disk as the database. To survive a lost disk, copy `backups/` somewhere else with your own tool; Flow sends nothing anywhere.
+- **By hand.** Stop the container, then `docker cp flow-calendar:/data/flow.db ./backup.db` (stopped, so the newest changes are not still in `flow.db-wal`).
+
+### Restore
+
+One command puts a copy back, with Flow stopped. It checks the copy first (a file that is not a whole Flow database, or one from a newer Flow, is refused and nothing is touched), moves what it replaces (`flow.db` and the `-wal` and `-shm` beside it) to `restored-over/<time>/` in the data directory, never deleting it, and copies the copy to `flow.db`. The copy itself stays where it is.
+
+With Docker (not tried here; the command is the same script inside the image):
+
+```bash
+docker compose stop flow
+docker compose run --rm flow node server/scripts/restore.mjs /data/backups/flow-daily-2030-03-04.db /data
+docker compose start flow
+```
+
+Without Docker, from the repository, with the server stopped:
+
+```bash
+node server/scripts/restore.mjs /path/to/data/backups/flow-daily-2030-03-04.db /path/to/data
+```
+
+It prints three lines (what was put in place, where the database it replaced went, "Start Flow.") and exits 0; it exits 2 with one sentence when there is nothing to do, and 1, with the database that was there put back, when the copy could not be put in place. Anything added after the copy was taken is not in it. Tried only on test files of made-up rows (the restore drill, `server/test/component/restore-drill.test.js`), never on your database.
+
+### Your data
+
+`GET /api/export`, with a full sign-in (no integration token reaches it), downloads everything of yours in one readable JSON file, `flow-export-<day>.json`: your tasks, events, projects, notes, thoughts and what they became, memories, home upkeep, places, what was learned, focus sessions, your days and hours, the list of changes, what Flow said, sensor readings, and the settings as stored. Rows are as Flow stores them. It leaves out what would let someone in or is Flow's own bookkeeping, and says so inside the file under `left_out`: calendar addresses, user names and passwords; buddy secrets; token fingerprints; the feed token, the password check and the Home Assistant token; sign-in sessions, plans, undo copies and delivery records. It writes nothing. It **cannot be loaded back**: to move or restore Flow, use a [backup](#backup). The page's button comes with the next update (14b); until then, open the address in a signed-in browser.
 
 ### What is kept, and for how long
 
@@ -254,9 +298,9 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `CAPTURE_RETRY_BASE_MS` | `60000` | Wait before retrying a capture the AI could not sort; later retries wait 5×, 15×, then 30× this. |
 | `CAPTURE_LLM_TIMEOUT_MS` | `120000` | How long one AI call for a capture may take before it is abandoned and retried later. For all three, a value that is not a positive number means the default. |
 
-**Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db` (stop the container first, or the newest changes may still be in `flow.db-wal`). Copies taken before each upgrade are in `/data/backups` (see [Updating](#updating)).
+**Backup and restore:** see [Backup](#backup) and [Restore](#restore). Copies taken before each upgrade are in `/data/backups` too (see [Updating](#updating)).
 
-**What to protect.** `flow.db`, its `-wal` file, every copy in `backups/` and every backup you take hold, in clear, the passwords of the calendars you import, the secrets shared with your buddies and the Home Assistant long-lived token Flow uses to send notifications (Flow has to send them as they are, so it cannot keep only a fingerprint). Keep the data volume and your copies where only you can read them. Flow never returns them: no reply of any route, no log line, no line in the list of changes and no backup's name holds them. Flow's own sign-in tokens (Home Assistant's voice token, sessions) are stored only as fingerprints. If a copy may have leaked, revoke the long-lived token in Home Assistant (your profile → Security) and change the calendar passwords.
+**What to protect.** `flow.db`, its `-wal` file, every copy in `backups/` and every backup you take hold, in clear, the passwords of the calendars you import, the secrets shared with your buddies and the Home Assistant long-lived token Flow uses to send notifications (Flow has to send them as they are, so it cannot keep only a fingerprint). Keep the data volume and your copies where only you can read them. Flow never returns them: no reply of any route, no log line, no line in the list of changes and no backup's name holds them. Flow's own sign-in tokens (Home Assistant's voice token, sessions) are stored only as fingerprints. If a copy may have leaked, revoke the long-lived token in Home Assistant (your profile → Security) and change the calendar passwords. The daily copies are written readable by their owner only (mode 600). The export ([Your data](#your-data)) holds none of these secrets.
 
 > **HTTPS matters for phones:** installing the PWA and using the microphone require a secure context. Put Flow behind HTTPS with Caddy, Traefik, nginx + Let's Encrypt, a Cloudflare Tunnel, or Tailscale (`tailscale serve` gives you HTTPS with zero config) — and set `APP_PASSWORD` if it's reachable from the internet.
 
@@ -627,7 +671,7 @@ The session stays valid while it is used and ends after `SESSION_DAYS` without u
 | Suite | Command | What it covers |
 |---|---|---|
 | Unit, server | `npm test --prefix server` | Pure logic: the planner, iCal parser/writer, URL helpers and config. **Must cover these files 100% on its own.** |
-| Performance, server | `npm run test:perf --prefix server` (the end of `npm test`) | The time budgets of the planner, the check and Today (`server/test/perf`), one file at a time after the unit files, so no other suite shares the machine while they are measured. Each case is the lowest CPU time of nine, judged against a yardstick (a fixed piece of work read before and after it): a machine up to three times slower than the quiet one loosens the budget as much, and past that, or when the machine's speed changed during the measurement, the case is **not judged** (said as `NOT JUDGED`, skipped, and listed again in a banner of `!!` lines as the last thing its file prints, just above the summary). `PERF_STRICT=1` makes a case not judged a failure: use it for a measured run. A case also fails at 1.5 times its recorded quiet cost, so a doubling fails on a quiet machine, and, from 1 ms of recorded cost up, when its reading divided by the yardstick's is more than 1.3 times the recorded ratio: a faster machine tightens the limit, so a regression cannot hide behind a fast machine's scale. CI does not set `PERF_STRICT` (the owner's step in `docs/ROADMAP.md`, P7). |
+| Performance, server | `npm run test:perf --prefix server` (the end of `npm test`) | The time budgets of the planner, the check and Today (`server/test/perf`), one file at a time after the unit files, so no other suite shares the machine while they are measured. Each case is the lowest CPU time of nine, judged against a yardstick (a fixed piece of work read before and after it): a machine up to three times slower than the quiet one loosens the budget as much, and past that, or when the machine's speed changed during the measurement, the case is **not judged** (said as `NOT JUDGED`, skipped, and listed again in a banner of `!!` lines as the last thing its file prints, just above the summary). `PERF_STRICT=1` makes a case not judged a failure: use it for a measured run (`npm run test:perf:strict --prefix server` does that). The export and the day's copy have budgets of their own (`export-performance.test.js`); the day's copy is read by the wall clock, as it waits on the disk. A case also fails at 1.5 times its recorded quiet cost, so a doubling fails on a quiet machine, and, from 1 ms of recorded cost up, when its reading divided by the yardstick's is more than 1.3 times the recorded ratio: a faster machine tightens the limit, so a regression cannot hide behind a fast machine's scale. CI does not set `PERF_STRICT` (the owner's step in `docs/ROADMAP.md`, P7). |
 | Unit, UI | `npx vitest run test/unit` in `web/` | The API client, date/time helpers and the app's extension points. **Must cover these files 100% on its own.** |
 | Component, server | `npm run test:component --prefix server` | The real server process with a throwaway database, but with every outside service (Ollama, Whisper, calendar feeds, CalDAV, a buddy's instance) replaced by a fake that each test controls. **Happy and unhappy paths.** |
 | Component, UI | `npm test --prefix web` | React components with a fake API (React Testing Library). **Happy and unhappy paths.** |

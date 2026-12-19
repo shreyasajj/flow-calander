@@ -420,6 +420,13 @@ Each of these is assumed, to be checked on the owner's instance: that the compan
 | A wrong "away" while you are home | The speaker stays quiet for up to 12 hours; the phone still rings. **That's wrong** in Settings ends it |
 | A start too early (the phone and the laptop at 5:50, then back to sleep) | Nothing had begun, so no block moved; the line says 5:50. "Good morning" later replaces it, or **Undo** |
 
+**Two cases added in Phase 14 (as designed, not seen on a real Home Assistant):**
+
+| What happens | What Flow does |
+|---|---|
+| A reading arrives long after its sensor changed (Home Assistant was down, or the phone was offline, and the state is sent when it returns) | Stored as any reading; in `GET /api/signals` it carries `late_minutes` once it arrived 20 minutes or more after the time it carries (`API.md` §4n.3), so the list can say so. It is still believed or not by the rules above |
+| A sender whose clock is ahead of Flow's by more than two minutes | Every reading it dates is refused as from the future (`ignored`); the list shows the key as not heard |
+
 What Flow knows is in Settings → "Home Assistant and other voice devices" → **What Flow knows right now**, once a reading has arrived: each reading, how old, from which token; **That's wrong**; **Clear**. Turning off "Starts the day when two of your devices say you are up" (Settings → Changes → What Flow does by itself) stops starts and keeps the readings.
 
 ### 6.5 Checking Flow's side first
