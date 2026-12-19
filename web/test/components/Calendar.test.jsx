@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Calendar from '../../src/components/Calendar.jsx';
-import { installFakeServer, dayInfo, fail } from '../fakeServer.js';
+import { installFakeServer, dayInfo, fail, sampleData } from '../fakeServer.js';
+import App from '../../src/App.jsx';
 import { fmtTime } from '../../src/utils.js';
 
 // Wednesday 9 January 2030, 08:00 local time. jsdom is 1024px wide → week view (Mon 7 – Sun 13).
@@ -712,5 +713,34 @@ describe('<Calendar> blocks that may still move (a server from P5 on)', () => {
   it('a session that holds no time (interrupted) marks nothing', () => {
     setup({ blocks, taskMap, firmUntil: NOW + 2 * H, session: { id: 's1', task_id: 't1', state: 'paused', until: null } });
     expect(document.querySelectorAll('.cal-item.block.running')).toHaveLength(0);
+  });
+});
+
+describe('<Calendar> a day weeks ahead gets its type from the calendar (R-11-02)', () => {
+  const OFF = { id: 'day_off', name: 'Day off', kind: 'day_off' };
+  const PROFILES = { profiles: [{ id: 'usual', name: 'Usual', kind: 'usual' }, OFF], weekdays: {}, overrides: {} };
+
+  it('moving three weeks ahead and choosing "Day off" for a day there asks the server for that date and shows it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const data = sampleData(NOW);
+    // The server's days: a day set off is off from then on, in every reading of it.
+    const off = new Set();
+    data.day = dayInfo(NOW, { days: (d) => (off.has(d.day) ? { ...d, profile: OFF, override: true } : d) });
+    const server = installFakeServer({ data, routes: {
+      'GET /day-profiles': PROFILES,
+      'PUT /day/2030-01-31/profile': () => {
+        off.add('2030-01-31');
+        return { day: data.day.range('2030-01-31', 1).days[0], schedule: data.schedule };
+      },
+    } });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    for (let i = 0; i < 3; i += 1) await user.click(screen.getByRole('button', { name: 'Later' }));
+    // The week of Monday 28 January is read once, and its days have their menu.
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/day' && c.url.includes('day=2030-01-28'))).toBe(true));
+    await user.click(await screen.findByRole('button', { name: 'Day type for Thursday 31 January: Usual' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Day off' }));
+    expect(server.calls.filter((c) => c.method === 'PUT')).toEqual([expect.objectContaining({ path: '/day/2030-01-31/profile', body: { day_profile_id: 'day_off' } })]);
+    expect(await screen.findByRole('button', { name: 'Day type for Thursday 31 January: Day off' })).toBeInTheDocument();
   });
 });
