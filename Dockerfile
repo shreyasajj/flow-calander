@@ -16,7 +16,9 @@ COPY server/package*.json ./
 RUN npm ci --omit=dev
 
 # ---- Runtime ----
-FROM node:25-alpine
+# CI builds this stage without its layer cache (no-cache-filters: runtime), so the
+# apk upgrade below picks up Alpine fixes even when the base image has not changed.
+FROM node:25-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # Pick up Alpine security fixes released after the base image was built, and
