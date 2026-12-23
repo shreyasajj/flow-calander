@@ -596,8 +596,13 @@ describe('the planner asked once a planned start is near (Phase 13 L3)', () => {
   });
 
   test('the same task started in a session: no last call', async () => {
-    const { first } = await soon({ before: async (task) => assert.equal((await pinned.api('/focus/start', { method: 'POST', body: { task_id: task.id } })).status, 201) });
+    const { first } = await soon({ before: async (task) => {
+      // A pass between the task and its session writes a last call that waits (due 10 AM): seen here every time, not when a tick happens to fall there.
+      await waitFor(() => callsOf(task.id).length === 1, { what: 'the last call to wait' });
+      assert.equal((await pinned.api('/focus/start', { method: 'POST', body: { task_id: task.id } })).status, 201);
+    } });
+    await waitFor(() => callsOf(first.id).every((n) => n.status === 'withdrawn'), { what: 'the last call to be withdrawn' });
     await ticks(6);
-    assert.deepEqual(callsOf(first.id), []);
+    assert.deepEqual(callsOf(first.id).map((n) => [n.status, n.why, n.sent_at]), [['withdrawn', 'gone', null]], 'withdrawn, never said');
   });
 });
