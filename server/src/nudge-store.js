@@ -75,9 +75,11 @@ export function passOwed(db, now) {
  * waits is withdrawn and the next pass on arms afresh. After the transaction, when something was said
  * or something said was cleared (only then: a row that waits is not news): deps.emit('nudges.changed'),
  * and the revision that moves is the one the pass remembers, so it does not wake itself. → { said: [nudge], cleared: [nudge], full }
+ * It takes the write lock as it begins (immediate): it reads before it writes, and a write by another
+ * connection in between would fail it at once, with no wait, until the next tick.
  */
 export function pass(db, now, deps) {
-  const out = db.transaction(() => passIn(db, now, deps))();
+  const out = db.transaction(() => passIn(db, now, deps)).immediate();
   if (out.news) {
     deps.emit('nudges.changed');
     setKv(db, 'nudges_rev', String(revision(db)));
