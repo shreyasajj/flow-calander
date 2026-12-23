@@ -162,7 +162,11 @@ function* everySentence() {
 
 /** The sentence with every quoted title taken out. */
 const outside = (text) => text.replace(/‘[^’]*(’|…’)/g, '‘’').replace(/‘.*’/g, '‘’');
-const NEVER_RE = new RegExp(`\\b(?:${NEVER.map((w) => w.replace(/'/g, "'")).join('|')})\\b`, 'i');
+const NEVER_RE = new RegExp(`\\b(?:${NEVER.map((w) => w.replace(/'/g, "['’]")).join('|')})\\b`, 'i');
+
+test('a word of the list is found with either apostrophe', () => {
+  for (const text of ["Don't forget the report", 'Don’t forget the report']) assert.ok(NEVER_RE.test(outside(text)), text);
+});
 
 test('no sentence uses a word of the list, an exclamation mark, or more than its length', () => {
   let n = 0;
