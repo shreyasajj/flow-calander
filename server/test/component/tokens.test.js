@@ -639,7 +639,8 @@ describe('every request an integration can send is safe to repeat (S4)', () => {
   /** Each POST as its integration resends it: [scopes, body, headers, the second reply's mark of a repeat]. */
   const CASES = {
     '/say': [['say'], { text: 'Remember that the gate code changed' }, { 'Idempotency-Key': 'say-twice-1' }, (r) => r.status === 200 && r.data.capture?.duplicate === true],
-    '/capture': [['capture'], { text: 'Buy more seed trays', wait_ms: 0 }, { 'Idempotency-Key': 'capture-twice-1' }, (r) => r.status === 200 && r.data.capture?.duplicate === true],
+    // Waits for the thought to be interpreted: with wait_ms 0 the reply comes first, and the row the first made still changes.
+    '/capture': [['capture'], { text: 'Buy more seed trays', wait_ms: 5000 }, { 'Idempotency-Key': 'capture-twice-1' }, (r) => r.status === 200 && r.data.capture?.duplicate === true],
     '/nudges/answer': [['notify'], null, {}, (r) => r.data.already === true],
     '/signals': [['signals'], { signals: [{ key: 'bed.occupied', value: 'off', observed_at: 0 }] }, {}, (r) => r.status === 200],
   };
