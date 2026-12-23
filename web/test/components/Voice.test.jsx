@@ -908,6 +908,15 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
+  it('with nobody told of changes, a write is still answered and can be undone', async () => {
+    installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /journal/j1/undo': { journal: { id: 'j2' }, undone: [], notes: [], schedule: null } } });
+    render(<VoiceModal canAssistant onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('move that to Friday');
+    expect(await screen.findByText(/will not be planned before Friday/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Taken back')).toBeInTheDocument();
+  });
+
   it('an undo the server refuses says why, and offline says nothing was changed', async () => {
     const replies = [fail(409, 'Not taken back: ‘Write report’ was changed after it. Nothing was changed.'), offline()];
     installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /journal/j1/undo': (req) => replies.shift()(req) } });
