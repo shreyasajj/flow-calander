@@ -56,7 +56,9 @@ jobs:
 
   # The walks (server/test/walks): simulated weeks and thousands of generated plans, minutes each.
   # They measure no coverage (the unit, component and integration tests reach every line without
-  # them; with it they take about half as long again), and are split by measured time:
+  # them; with it they take about half as long again). They must not be measured in the report either:
+  # they ran lines of plan.js up to 9.6 billion times, the report's merge adds counts in 32 bits, and a
+  # sum that overflowed was read as not covered, in some runs only. They are split by measured time:
   # test/support/walks.mjs says which files a shard runs, and test/unit/walks.test.js that every file
   # is in one and that this list has every shard. Required, as the report needs this job.
   server-walks:
