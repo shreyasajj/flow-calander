@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MUTATIONS } from '../support/mutations.js';
+import { isWalk } from '../support/walks.mjs';
 
 const server = path.resolve(import.meta.dirname, '..', '..');
 const fromDisk = (file) => fs.readFileSync(path.join(server, file), 'utf8');
@@ -22,8 +23,8 @@ const templatesOf = (src) => [...src.matchAll(/\btest\(\s*`((?:[^`\\]|\\.)*)`/g)
   .map((parts) => new RegExp(`^${parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?')}$`));
 const supportText = () => fs.readdirSync(path.join(server, 'test', 'support')).filter((f) => /\.m?js$/.test(f)).map((f) => fromDisk(path.join('test', 'support', f))).join('\n');
 
-/** Where a mutation's file is: test/unit, unless it is named with its folder (component/…). */
-const testPath = (file) => (file.includes('/') ? path.join('test', file) : path.join('test', 'unit', file));
+/** Where a mutation's file is: test/walks or test/unit, unless it is named with its folder (component/…). */
+const testPath = (file) => (file.includes('/') ? path.join('test', file) : path.join('test', isWalk(file) ? 'walks' : 'unit', file));
 
 /**
  * What does not fit in `mutations`, read through `read(file)` → text, `tests(file)` → the text of the

@@ -20,9 +20,18 @@ const capsOf = (script) => ({
 test('the unit and coverage scripts run three files at once under 384 MB, and the component script four', () => {
   assert.deepEqual(capsOf(scripts.test), { concurrency: 3, heap: 384 }, `npm test: ${WHY}`);
   assert.deepEqual(capsOf(scripts.coverage), { concurrency: 3, heap: 384 }, `npm run coverage: ${WHY}`);
+  assert.deepEqual(capsOf(scripts['test:unit']), { concurrency: 3, heap: 384 }, `npm run test:unit: ${WHY}`);
+  assert.deepEqual(capsOf(scripts['test:walks']), { concurrency: 3, heap: 384 }, `npm run test:walks: ${WHY}`);
   assert.equal(capsOf(scripts['test:component']).concurrency, 4, `npm run test:component: ${WHY}`);
   assert.equal(capsOf(scripts['test:perf']).concurrency, 1, `npm run test:perf: ${WHY}`);
   assert.equal(capsOf(scripts['test:integration']).concurrency, 1, `npm run test:integration: ${WHY}`);
+});
+
+test('the whole suite, the zone run and the coverage run take the walks with the unit files; CI\'s two halves are one each', () => {
+  const folders = (script) => ['test/unit/', 'test/walks/'].filter((dir) => script.includes(`'${dir}**/*.test.js'`));
+  for (const name of ['test', 'test:zone', 'coverage']) assert.deepEqual(folders(scripts[name]), ['test/unit/', 'test/walks/'], name);
+  assert.deepEqual(folders(scripts['test:unit']), ['test/unit/']);
+  assert.deepEqual(folders(scripts['test:walks']), ['test/walks/']);
 });
 
 test('the zone scripts keep the suites\' caps and refuse to run without a zone', () => {

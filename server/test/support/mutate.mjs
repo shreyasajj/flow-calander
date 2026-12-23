@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { MUTATIONS } from './mutations.js';
+import { isWalk } from './walks.mjs';
 
 const server = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const name = process.argv[2];
@@ -60,7 +61,7 @@ try {
     const only = mutation.alone ? { WALK_ONLY_RULE: mutation.alone } : {};
     // A file named with its folder (component/…) runs from there, each test held to two minutes: a
     // mutation that removes a timeout must fail its test, not hang the run.
-    const where = mutation.file.includes('/') ? join('test', mutation.file) : join('test', 'unit', mutation.file);
+    const where = mutation.file.includes('/') ? join('test', mutation.file) : join('test', isWalk(mutation.file) ? 'walks' : 'unit', mutation.file);
     const limit = mutation.file.includes('/') ? ['--test-timeout=120000'] : [];
     child = spawn(process.execPath, [`--max-old-space-size=${cap}`, '--test-reporter=tap', ...limit, where], { cwd: server, env: { ...process.env, ...zone, ...only } });
     child.stdout.on('data', (d) => { text += d; });

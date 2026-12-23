@@ -180,7 +180,7 @@ test('a pass is a diagnostic and lets the test go on; a failure names the readin
   assert.throws(() => reportBudget(fakeT(), 'Today', reading, { verdict: 'fail', limit: 10, scale: 1, why: 'y' }), /lowest 12\.00 ms .* limit 10\.0 ms/);
 });
 
-test('no file under test/unit or test/component times its code: budgets live in test/perf (E5)', () => {
+test('no file under test/unit, test/walks or test/component times its code: budgets live in test/perf (E5)', () => {
   // A clock read (or a budget measured) with an assertion in the ten lines after it; the helpers'
   // own tests above read a fake clock. Under coverage every line is counted
   // and a budget fails; beside the property files it shares the machine. The words are built here so
@@ -188,7 +188,7 @@ test('no file under test/unit or test/component times its code: budgets live in 
   const clocks = new RegExp(['performance', 'now\\('].join('\\.') + '|' + ['cpu', 'Usage\\('].join('') + '|' + ['within', 'Budget\\('].join(''));
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const found = [];
-  for (const dir of ['unit', 'component']) {
+  for (const dir of ['unit', 'walks', 'component']) {
     for (const f of readdirSync(join(root, dir), { recursive: true }).filter((x) => x.endsWith('.js'))) {
       const lines = readFileSync(join(root, dir, f), 'utf8').split('\n');
       lines.forEach((line, i) => {

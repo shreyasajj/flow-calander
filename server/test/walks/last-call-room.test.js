@@ -72,7 +72,7 @@ const FAR = 2 * HOUR;
 const SEED_STEP = Number(process.env.LC_SEED_STEP ?? 1);
 const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15 };
 const MISSES = new Set(['hard_deadline_miss', 'window_too_small']);
-const DIGESTS = new URL('./fixtures/last-call-obligations.json', import.meta.url);
+const DIGESTS = new URL('../unit/fixtures/last-call-obligations.json', import.meta.url);
 const L = ledger();
 const TALLIES = ['cases', 'runs', 'passes', 'runs the plan gave up', 'questions held', 'questions found a moment', 'said now', 'said now, firm', 'said now, not firm for want of a plan', 'calls confirmed', 'calls confirmed that are not firm', 'given up only because other blocks were kept'];
 /** LC5: LC1's give-ups untold with the question switched off, measured on the tree before E3 (M-E3 d) and again before Phase 13 L3. */

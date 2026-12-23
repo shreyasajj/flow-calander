@@ -6,14 +6,16 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js' && npm run test:perf",
+    "test": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js' 'test/walks/**/*.test.js' && npm run test:perf",
+    "test:unit": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js'",
+    "test:walks": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/walks/**/*.test.js'",
     "test:perf": "TZ=UTC node --test --test-concurrency=1 'test/perf/**/*.test.js'",
     "test:perf:strict": "PERF_STRICT=1 npm run test:perf",
     "test:component": "TZ=UTC node --test --test-concurrency=4 'test/component/**/*.test.js'",
     "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'",
-    "test:zone": "TZ=${ZONE:?set ZONE, for example ZONE=America/New_York} NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js'",
+    "test:zone": "TZ=${ZONE:?set ZONE, for example ZONE=America/New_York} NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js' 'test/walks/**/*.test.js'",
     "test:zone:component": "TZ=${ZONE:?set ZONE, for example ZONE=America/New_York} node --test --test-concurrency=4 'test/component/**/*.test.js'",
-    "coverage": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 c8 --merge-async --all --include='src/**' --reporter=text-summary --check-coverage --lines 100 node --test --test-concurrency=3 'test/unit/**/*.test.js' 'test/component/**/*.test.js'",
+    "coverage": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 c8 --merge-async --all --include='src/**' --reporter=text-summary --check-coverage --lines 100 node --test --test-concurrency=3 'test/unit/**/*.test.js' 'test/walks/**/*.test.js' 'test/component/**/*.test.js'",
     "lint": "eslint ."
   },
   "dependencies": {

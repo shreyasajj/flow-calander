@@ -383,7 +383,7 @@ export const MUTATIONS = {
   // on pinned blocks are judged on other cases than recorded.
   'the service walk loses an op': {
     file: 'nudge-service-properties.test.js',
-    edits: [['test/unit/nudge-service-properties.test.js', "'unevent', 'pin', 'start',", "'unevent', 'start',"]],
+    edits: [['test/walks/nudge-service-properties.test.js', "'unevent', 'pin', 'start',", "'unevent', 'start',"]],
     must: ['every rule is judged on the cases it was judged on before'],
   },
   // E1: a moment found by searching forward is never later than the truth.
@@ -765,7 +765,7 @@ export const MUTATIONS = {
   },
   'the waiting walk loses an op': {
     file: 'waiting-properties.test.js',
-    edits: [['test/unit/waiting-properties.test.js', "'unafter', 'loop',", "'unafter',"]],
+    edits: [['test/walks/waiting-properties.test.js', "'unafter', 'loop',", "'unafter',"]],
     must: ['every rule is judged on the cases it was judged on before'],
   },
   // 8b review: each finding's break, caught by the test that pins its fix.

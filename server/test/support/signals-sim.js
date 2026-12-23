@@ -1,25 +1,9 @@
-process.env.TZ = 'UTC'; // The simulated weeks are written on the UTC clock.
-// Unit: six weeks of mornings, simulated (docs/superpowers/plans/2026-12-20-phase-12b.md, B6, W1 to
-// W7). An in-memory database, day shape on, the real store (takeSignals, judgeStart), scheduler, day
-// start, undo and nudge pass, the tick's jobs in their order, the test's own clock, a seeded owner and
-// a seeded house. Eight worlds: none, each one, each two and all three of bed, phone and computer
-// wired. The owner wakes between 6:30 and 12:00 (the profile's night ends at 7:00); each wired device
-// fires 0 to 25 minutes after. Twice a week the phone is picked up in the night; twice a week Home
-// Assistant sends every state again (a replay); once a week after a night down, with the restart's
-// time; one day a week nothing is sent; presence flaps daily and the owner is out from noon twice a
-// week; once a week the laptop and the phone at 3 PM on a day not started; once a week a sensor's
-// start is undone; once a week "good morning" an hour after one. Beside each world runs its twin, fed
-// no reading at all, whose owner starts by button at the instants the world was started by readings
-// (and undoes as the world's owner does). On the week's "good morning" day the twin's start at that
-// instant is the same act as the world's (startMyDay, source signals, by the system, under its class),
-// fed no reading, so that the owner's word replaces it in both: a button's start is never replaced, and
-// an undo then a start gives back the plan before (it is not a replace). The test knows what it generated:
-// that is its judge (the ledger computes the waking hours and pairs itself; it calls no rule of
-// signals.js). SIM_WEEKS and SIM_WORLDS shorten it while building.
-import { test } from 'node:test';
+// The simulated weeks of Phase 12b: one world beside its twin, day by day, with the ledger that judges
+// them. Two files run it, so that they can run beside each other: test/walks/signals-simulation.test.js
+// (its header says what is simulated) and test/walks/signals-weekend.test.js. Each sets the UTC clock.
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { reuseStatements } from '../support/statements.js';
+import { reuseStatements } from './statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, replanIfDue, startMyDay } from '../../src/scheduler.js';
@@ -30,15 +14,15 @@ import { takeSignals, pruneSignals } from '../../src/signals-store.js';
 import { undo } from '../../src/undo.js';
 import { installGuard } from '../../src/autonomy.js';
 import { GUARDS } from '../../src/journal.js';
-import { seeded } from '../support/plan-corpus.js';
+import { seeded } from './plan-corpus.js';
 
-const MIN = 60 * 1000;
+export const MIN = 60 * 1000;
 const H = 60 * MIN;
 const DAY = 24 * H;
 /** Monday 7 January 2030, 00:00 UTC. */
 const START = Date.UTC(2030, 0, 7);
-const WEEKS = Number(process.env.SIM_WEEKS ?? 6);
-const DAYS = WEEKS * 7;
+export const WEEKS = Number(process.env.SIM_WEEKS ?? 6);
+export const DAYS = WEEKS * 7;
 const TICK = 15 * MIN;
 /** The profile: to bed at 23:00 for eight hours; the night ends at 7:00; the day rolls over at 4:00. */
 const BEDTIME = 23 * 60;
@@ -56,11 +40,12 @@ const DEVICES = {
   phone: [['phone.charging', 'on', 'off'], ['phone.active', 'off', 'on']],
   computer: [['computer.active', 'off', 'on']],
 };
-const WORLDS = [[], ['bed'], ['phone'], ['computer'], ['bed', 'phone'], ['bed', 'computer'], ['phone', 'computer'], ['bed', 'phone', 'computer']]
+/** The eight worlds, by the devices wired. */
+export const WORLDS = [[], ['bed'], ['phone'], ['computer'], ['bed', 'phone'], ['bed', 'computer'], ['phone', 'computer'], ['bed', 'phone', 'computer']]
   .slice(0, Number(process.env.SIM_WORLDS ?? 8));
 const OPEN = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '06:00', end: '22:00' }]));
 const at = (d, ms) => START + d * DAY + ms;
-const dayName = (d) => new Date(at(d, 0)).toISOString().slice(0, 10);
+export const dayName = (d) => new Date(at(d, 0)).toISOString().slice(0, 10);
 
 /** One database: day shape on, open hours, the owner's work. The world's and its twin's are built alike. */
 function house(seed) {
@@ -111,7 +96,7 @@ function weekPlan(r) {
 }
 
 /** One world beside its twin over the weeks. → the ledger's findings */
-function simulate(index, wired, { weekend = false } = {}) {
+export function simulate(index, wired, { weekend = false } = {}) {
   const seed = 1000 + index;
   const r = seeded(seed);
   const world = house(seed);
@@ -313,47 +298,3 @@ function simulate(index, wired, { weekend = false } = {}) {
   twin.close();
   return found;
 }
-
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length ? s[Math.floor(s.length / 2)] : null;
-};
-
-test('six simulated weeks: two devices start the day, a phone alone never does (W1 to W7)', () => {
-  const all = WORLDS.map((wired, i) => simulate(i, wired));
-  const violations = all.flatMap((f) => f.violations);
-  const mornings = all.flatMap((f) => f.mornings);
-  const two = mornings.filter((m) => m.devices >= 2 && m.kind === 'morning');
-  const self = two.filter((m) => m.started !== null && m.started === m.pair);
-  const distance = self.map((m) => (m.started - m.wake) / MIN);
-  const w7 = all.flatMap((f) => f.w7);
-  const w6 = all.flatMap((f) => f.w6);
-  const figures = {
-    worlds: WORLDS.length, days: DAYS, sensor_starts: all.reduce((n, f) => n + f.starts.length, 0), sg2_compared: all.reduce((n, f) => n + f.sg2, 0),
-    two_device_mornings: two.length, started_by_itself: self.length, share: two.length ? Math.round((1000 * self.length) / two.length) / 10 : null,
-    pair_outside_20_min: two.filter((m) => m.pair === null).length, minutes_from_waking: { median: median(distance), worst: distance.length ? Math.max(...distance) : null },
-    w7_starts: w7.length, w7_inside: w7.filter((x) => x.inside).length, w4: all.flatMap((f) => f.w4).length, days_compared_with_no_sensor: all.reduce((n, f) => n + f.silentChecked, 0), w6_days_differing: w6.length,
-  };
-  console.log(`M2 ${JSON.stringify(figures)}`);
-  assert.deepEqual(violations, []);
-  assert.deepEqual(w6, [], 'W6: sounding deliveries per day equal the twin\'s');
-  // Not trivial.
-  assert.ok(figures.sensor_starts >= 60 * WEEKS / 6, `${figures.sensor_starts} sensor starts`);
-  assert.ok(figures.w4 >= 2 * WEEKS * (WORLDS.length > 4 ? 2 : 0) || WORLDS.length < 5);
-  assert.ok(figures.w7_starts >= 1 || WORLDS.length < 5);
-});
-
-test('a weekend with the computer untouched: Monday\'s pair still starts the day', () => {
-  // The computer is put to sleep on Friday evening and nothing is heard of it until Monday morning. A
-  // morning lost is one where the owner made a pair inside the waking hours (bed or phone, and the
-  // computer's change) and nothing started.
-  const worlds = [['bed', 'computer'], ['phone', 'computer']];
-  const all = worlds.map((wired, i) => simulate(100 + i, wired, { weekend: true }));
-  const mondays = all.flatMap((f) => f.mornings).filter((m) => new Date(`${m.day}T12:00:00Z`).getUTCDay() === 1 && m.day !== dayName(0));
-  const made = mondays.filter((m) => m.made);
-  const lost = made.filter((m) => m.started === null);
-  console.log(`a weekend with the computer untouched: Mondays ${mondays.length}, with a pair made ${made.length}, lost ${lost.length}: ${lost.map((m) => m.day).join(', ')}`);
-  assert.deepEqual(all.flatMap((f) => f.violations), []);
-  assert.ok(made.length >= 4, `${made.length} Mondays with a pair made`);
-  assert.equal(lost.length, 0, `${lost.length} Mondays lost`);
-});
