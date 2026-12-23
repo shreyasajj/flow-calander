@@ -165,7 +165,9 @@ export async function settled(server, { timeout = 15000 } = {}) {
       return data.captures.pending === 0 && Boolean(armed);
     }, { timeout, interval: 50, what: 'the server to settle' });
   } catch (e) {
-    throw new Error(`${e.message}: ${last}`, { cause: e });
+    // What the server said failed (a tick's job, a nudge pass), so a run that cannot be repeated still names it.
+    const failed = server.logs.join('').split('\n').filter((l) => l.includes('failed')).join('; ');
+    throw new Error(`${e.message}: ${last}${failed && `; the server said: ${failed}`}`, { cause: e });
   }
 }
 
