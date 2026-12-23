@@ -1,44 +1,15 @@
-import { db, uid, getSettings, defaultSettings } from './db.js';
+import { db, getSettings, defaultSettings } from './db.js';
 import { trimTrailingSlashes } from './url.js';
 import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
-
-const SCHEMA = {
-  type: 'object',
-  properties: {
-    title: { type: 'string', description: 'Short imperative task name' },
-    description: { type: 'string', description: 'Extra details from the request, empty string if none' },
-    priority: { type: 'string', enum: ['asap', 'high', 'medium', 'low'] },
-    duration_minutes: { type: 'integer', description: 'Estimated working time in minutes' },
-    deadline: {
-      type: ['string', 'null'],
-      description: "Deadline as local time 'YYYY-MM-DDTHH:MM', or null if none was mentioned",
-    },
-    project: { type: ['string', 'null'], description: 'Project/sprint name this belongs to, or null' },
-    category: { type: 'string', enum: ['work', 'personal'], description: 'Life area this task belongs to' },
-  },
-  required: ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category'],
-};
-
-function systemPrompt(projects) {
-  const { local, weekday } = localNow();
-  return `You turn a spoken or typed request into a structured task for a scheduling calendar.
-Current local date and time: ${local} (${weekday}).
-Existing projects (also called sprints): ${projects.length ? projects.map((p) => p.name).join(', ') : '(none)'}.
-
-Rules:
-- title: short and imperative (e.g. "Write quarterly report").
-- description: any extra context worth keeping; empty string if none.
-- priority: "asap" only if clearly urgent; otherwise infer high/medium/low; default "medium".
-- duration_minutes: estimate realistically if not stated (simple errand 15-30, focused work 60-120). Round to a multiple of 15, minimum 15.
-- deadline: resolve relative phrases ("by Friday", "tomorrow evening", "end of month") against the current date above. Use 17:00 when only a day is given. null if no deadline is implied.
-- project: match one of the existing projects case-insensitively if the request refers to it; if the user names a new project/sprint, return that new name; otherwise null.
-- category: "personal" for home, family, errands, chores, health, hobbies and social life (these get scheduled into evenings/weekends); "work" for job and professional tasks (scheduled into work hours). Default "work" only when clearly job-related, otherwise judge from context.
-Respond with JSON only.`;
-}
+import { chatJson } from './llm.js';
+import { assistOptions } from './config.js';
+import { cleanTitle } from './prompt-manifest.js';
+import { sameProjectName, openByName } from './projects.js';
+import { atTime } from './words.js';
 
 /** Ollama and Whisper settings; empty values fall back to the server's defaults (OLLAMA_URL etc.). */
-function aiSettings() {
+export function aiSettings() {
   const s = getSettings();
   const d = defaultSettings();
   return {
@@ -51,8 +22,8 @@ function aiSettings() {
   };
 }
 
-function localNow() {
-  const now = new Date();
+export function localNow(at = Date.now()) {
+  const now = new Date(at);
   const pad = (n) => String(n).padStart(2, '0');
   return {
     local: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`,
@@ -60,33 +31,13 @@ function localNow() {
   };
 }
 
-/** One structured-output call to Ollama; returns the parsed JSON object. */
+/** How long the dialog waits for the model (ASSIST_LLM_TIMEOUT_MS); a call past it is answered as an unreachable model. */
+const { timeoutMs } = assistOptions(process.env);
+
+/** One structured-output call to Ollama with the configured server and model. */
 async function chat(system, messages, format) {
   const { ollamaBase: base, ollamaModel: model } = aiSettings();
-  const res = await fetch(`${base}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      format,
-      options: { temperature: 0 },
-      messages: [{ role: 'system', content: system }, ...messages],
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Ollama responded ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
-  }
-  const data = await res.json();
-  const content = data?.message?.content || '';
-  try {
-    return JSON.parse(content);
-  } catch {
-    const m = content.match(/\{[\s\S]*\}/);
-    if (!m) throw new Error('Model did not return valid JSON');
-    return JSON.parse(m[0]);
-  }
+  return chatJson({ base, model, system, messages, format, timeoutMs });
 }
 
 /** 'YYYY-MM-DDTHH:MM' local time → epoch ms, or null. */
@@ -102,21 +53,18 @@ function toTaskDraft(parsed, text, projects) {
   const minutes = Number(parsed.duration_minutes);
   const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
 
+  // A project that does not exist yet is only proposed: it is created when the task is saved.
   let project_id = null;
+  let new_project;
   if (parsed.project) {
-    const name = String(parsed.project).trim();
-    const existing = projects.find((p) => p.name.toLowerCase() === name.toLowerCase());
-    if (existing) {
-      project_id = existing.id;
-    } else if (name) {
-      const colors = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e', '#00cec9', '#a29bfe'];
-      project_id = uid();
-      db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-        .run(project_id, name, colors[Math.floor(Math.random() * colors.length)], Date.now());
-    }
+    const name = String(parsed.project).trim().slice(0, 80).trim();
+    // A finished or dropped project of that name is not reused: a new one is proposed (review H2).
+    const existing = projects.find((p) => openByName(p) && sameProjectName(p.name, name));
+    if (existing) project_id = existing.id;
+    else if (name) new_project = name;
   }
 
-  return {
+  const draft = {
     title: String(parsed.title || '').trim() || text.slice(0, 80),
     description: String(parsed.description || '').trim(),
     priority: ['asap', 'high', 'medium', 'low'].includes(parsed.priority) ? parsed.priority : 'medium',
@@ -126,15 +74,24 @@ function toTaskDraft(parsed, text, projects) {
     project_id,
     category: parsed.category === 'personal' ? 'personal' : 'work',
   };
-}
-
-export async function parseTaskFromText(text) {
-  const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
-  const parsed = await chat(systemPrompt(projects), [{ role: 'user', content: text }], SCHEMA);
-  return toTaskDraft(parsed, text, projects);
+  return new_project ? { ...draft, new_project } : draft;
 }
 
 // ---------- Assistant: create tasks or events, change events, or ask ----------
+
+/** Said before the model's answer about the plan (review B2). */
+export const MODEL_READING = 'The model\'s reading, not checked';
+const NO_READING = 'I couldn\'t work that out from your calendar.';
+/**
+ * What is read out for a draft, made from the draft's own fields, never the model's sentence (review
+ * B2): its title, its project (or the new one it proposes) and its date.
+ */
+const taskSaid = (draft, projects, now) => {
+  const project = draft.project_id ? ` in “${projects.find((p) => p.id === draft.project_id).name}”` : draft.new_project ? ` in a new project “${draft.new_project}”` : '';
+  const due = draft.deadline_ts !== null ? `, due ${atTime(draft.deadline_ts, now)}` : '';
+  return `I'll add the task “${draft.title}”${project}${due}. Check it and save.`;
+};
+const eventSaid = (title, start, repeat, now) => `I'll add “${title}” ${atTime(start, now)}${repeat ? ', repeating' : ''}. Check it and save.`;
 
 /** How many follow-up questions the assistant may ask before it must decide. */
 export const MAX_QUESTIONS = 3;
@@ -176,7 +133,8 @@ function fmtEvent(e) {
   const notes = [];
   if (e.repeat) notes.push(`repeats ${e.repeat.freq}${e.repeat.days.length ? ` on ${e.repeat.days.join(',')}` : ''}${e.fixed ? ', fixed time' : ''}`);
   if (e.source_id) notes.push('synced from another calendar, read-only');
-  return `"${e.title}" ${day} ${hm(e.start_ts)}–${hm(e.end_ts)}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  // An imported title is the calendar's words, not the owner's: one clean line, cut (prompt-manifest.js).
+  return `"${cleanTitle(e.title)}" ${day} ${hm(e.start_ts)}–${hm(e.end_ts)}${notes.length ? ` (${notes.join('; ')})` : ''}`;
 }
 
 /** Events the assistant may refer to: the last day and the next 30, at most 60. */
@@ -267,9 +225,10 @@ export async function assist(messages) {
     return ask(q || 'Could you tell me a bit more?');
   }
 
+  // Review B2: the model's answer is its reading of the plan, said as such; Flow does not check it.
   if (parsed.action === 'answer') {
-    const answer = said || 'I couldn\'t work that out from your calendar.';
-    return { type: 'answer', answer, spoken: answer };
+    if (!said) return { type: 'answer', answer: NO_READING, spoken: NO_READING };
+    return { type: 'answer', answer: said, from: 'model', spoken: `${MODEL_READING}: ${said}` };
   }
 
   if (parsed.action === 'create_event') {
@@ -284,7 +243,7 @@ export async function assist(messages) {
     return {
       type: 'event',
       draft: { title, start_ts, end_ts, repeat: repeatFromModel(parsed), fixed: parsed.fixed_time === true },
-      spoken: said || `I'll add “${title}”. Check it and save.`,
+      spoken: eventSaid(title, start_ts, repeatFromModel(parsed), now),
     };
   }
 
@@ -318,11 +277,11 @@ export async function assist(messages) {
     }
     if (!Object.keys(changes).length) return ask(`What would you like to change about “${event.title}”?`);
     const scope = event.series_id && (parsed.apply_to_series === true || 'repeat' in changes || 'fixed' in changes) ? 'series' : 'this';
-    return { type: 'update_event', event, changes, scope, spoken: said || `I'll change “${event.title}”. Check it and save.` };
+    return { type: 'update_event', event, changes, scope, spoken: `I'll change “${event.title}”. Check it and save.` };
   }
 
   const draft = toTaskDraft(parsed, text, projects);
-  return { type: 'task', draft, spoken: said || `I'll add the task “${draft.title}”. Check it and save.` };
+  return { type: 'task', draft, spoken: taskSaid(draft, projects, now) };
 }
 
 // Forwards audio to any OpenAI-compatible transcription server

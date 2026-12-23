@@ -7,6 +7,10 @@
   --text-dim: #8a90a6;
   --accent: #6c5ce7;
   --accent-hover: #7d6ef0;
+  /* The accent as text: the least step lighter than the accent that reads 4.5 on every background. */
+  --accent-text: #887bec;
+  /* The focus ring: the same, at least 3 on every background. */
+  --focus: #887bec;
   --danger: #ff5252;
 }
 
@@ -46,7 +50,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   padding: 16px 12px;
   gap: 16px;
 }
-.logo { font-size: 18px; font-weight: 700; color: var(--accent); letter-spacing: 0.5px; padding: 0 8px; }
+.logo { font-size: 18px; font-weight: 700; color: var(--accent-text); letter-spacing: 0.5px; padding: 0 8px; }
 .logo.big { font-size: 28px; text-align: center; }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
 .sidebar nav button {
@@ -62,7 +66,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .sidebar nav button.active { background: var(--bg-3); color: var(--text); font-weight: 600; }
 .risk-badge {
   background: var(--danger);
-  color: #fff;
+  color: var(--bg);
   border-radius: 10px;
   font-size: 11px;
   padding: 1px 7px;
@@ -142,6 +146,30 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   border-radius: 50%;
 }
 .cal-day-header.today .dom { background: var(--accent); color: #fff; }
+/* A day the server describes (P4): the header is a button that looks like the header. */
+.cal-day-header { position: relative; }
+.day-type-btn { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.day-type-btn:focus-visible { border-radius: 6px; }
+.cal-day-header .day-type { display: block; font-size: 11px; color: var(--accent-text); }
+.day-type-menu {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  text-align: left;
+}
+.day-type-menu button { background: none; border: 0; color: var(--text); text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+.day-type-menu button:hover, .day-type-menu button:focus-visible { background: var(--bg-2); }
+.day-type-menu button[aria-checked="true"]::before { content: '✓ '; }
+.day-type-menu .hint { padding: 6px 10px; }
 .cal-scroll { flex: 1; overflow-y: auto; }
 .cal-grid { display: grid; grid-template-columns: 56px repeat(7, 1fr); position: relative; }
 .cal-gutter { position: relative; height: 1152px; }
@@ -183,14 +211,45 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   display: flex;
   flex-direction: column;
   margin-left: 2px;
+  text-align: left;
 }
 .cal-item .item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-item .item-time { font-size: 11px; opacity: 0.75; }
-.cal-item.event { color: #fff; }
 .cal-item.block { border-left: 3px solid; color: var(--text); }
 .cal-item.block:hover { filter: brightness(1.2); }
 .cal-item.block.at-risk { outline: 1px solid var(--danger); }
 .cal-item.event.at-risk { outline: 1px dashed var(--danger); }
+/* The shape of a day (P4): behind events and blocks, in no column, never clickable as a task. */
+.avail { position: absolute; left: 0; right: 0; z-index: 0; pointer-events: none; }
+.avail.work { background: rgba(108, 92, 231, 0.06); }
+.avail.discretionary { background: rgba(0, 184, 148, 0.06); }
+.avail.sleep { background: rgba(0, 0, 0, 0.35); }
+.shape-item {
+  position: absolute;
+  left: 2px;
+  right: 4px;
+  z-index: 1;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 2px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+.shape-item.recovery {
+  background: repeating-linear-gradient(135deg, rgba(138, 144, 166, 0.12) 0 6px, transparent 6px 12px);
+  border: 1px dashed var(--border);
+}
+.shape-item.recovery.relaxed { border-color: var(--danger); }
+.shape-item.transition { padding: 0; background: linear-gradient(transparent 40%, rgba(138, 144, 166, 0.35) 40% 60%, transparent 60%); }
+.shape-item.travel { background: rgba(253, 203, 110, 0.12); border-left: 2px solid rgba(253, 203, 110, 0.6); }
+/* Blocks of one session: one outline. */
+.cal-item.block.joined { border-radius: 0; }
+.cal-item.block.joined-first { border-radius: 6px 6px 0 0; }
+.cal-item.block.joined-last { border-radius: 0 0 6px 6px; }
+.cal-item.block.joined:not(.joined-last) { border-bottom: 1px dashed var(--border); }
 
 /* ---------- Tasks ---------- */
 .tasks-view { display: flex; flex-direction: column; height: 100%; }
@@ -251,6 +310,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .settings-body { flex: 1; overflow-y: auto; padding: 20px; max-width: 620px; display: flex; flex-direction: column; gap: 28px; }
 .settings-body h2 { font-size: 15px; margin-bottom: 4px; }
 .hint { color: var(--text-dim); font-size: 12px; margin-bottom: 12px; }
+.recording-kept p { margin: 0; }
 .workday-row {
   display: flex;
   align-items: center;
@@ -401,6 +461,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .inline-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .settings-body section { border-bottom: 1px solid var(--border); padding-bottom: 24px; }
 .settings-body section:last-child { border-bottom: none; }
+.secret-panel {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; margin-bottom: 12px; border-radius: 10px;
+  border: 1px solid var(--accent); background: var(--bg-2);
+}
+.secret-panel .hint { margin-bottom: 0; }
+.secret-line { font-size: 11px; white-space: pre-wrap; word-break: break-all; margin: 0; }
 
 /* ---------- Bottom nav (mobile) ---------- */
 .bottom-nav { display: none; }
@@ -432,7 +499,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
     padding: 4px 10px;
   }
   .bottom-nav button span { font-size: 10px; }
-  .bottom-nav button.active { color: var(--accent); }
+  .bottom-nav button.active { color: var(--accent-text); }
   .bottom-nav .nav-dot {
     position: absolute;
     top: 2px;
@@ -506,3 +573,293 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   background: #3a2f12; border: 1px solid #6b5418; color: #f5d27a; font-size: 13px;
 }
 .btn.small { padding: 4px 10px; font-size: 12px; }
+
+/* ---------- Inbox ---------- */
+.inbox-badge {
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  font-size: 11px;
+  padding: 1px 7px;
+  margin-left: auto;
+}
+.inbox-capture { padding: 10px 4px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.inbox-said { font-size: 13px; color: var(--text-dim); font-style: italic; overflow-wrap: anywhere; }
+.inbox-waiting { font-size: 12px; color: #f5d27a; }
+.inbox-error { color: var(--text-dim); }
+.inbox-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.inbox-item.dismissed { opacity: 0.5; }
+.inbox-item-main { min-width: 0; }
+.inbox-kind { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--text-dim); margin-right: 6px; }
+.inbox-kind.task { color: var(--accent-text); }
+.inbox-kind.event { color: #0984e3; }
+.inbox-guessed { font-size: 11px; color: var(--text-dim); }
+.inbox-done { font-size: 12px; color: var(--text-dim); }
+.inbox-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+/* Refused words are shown in full and selectable, so they can be copied by hand too. */
+.inbox-unsent .inbox-said { font-style: normal; color: var(--text); max-height: 12em; overflow-y: auto; user-select: text; white-space: pre-wrap; }
+.inbox-unsent .inbox-error { font-size: 12px; color: #f5d27a; }
+
+/* ---------- What does not fit ---------- */
+.fit-panel { border: 1px solid rgba(255, 82, 82, 0.4); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.fit-panel h3 { font-size: 13px; color: var(--text-dim); font-weight: 600; }
+.fit-headline { color: var(--danger); font-size: 14px; }
+.fit-reasons { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text-dim); }
+.fit-options { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Beside an issue (8b): plain acts that are not options of the plan, set apart. */
+.fit-other { margin-top: 8px; gap: 10px; align-items: center; }
+/* A task that waits (8b): its line on a row and under the next action, and the fields of More. */
+.waiting-hint { font-style: italic; }
+.waiting-fields .error { display: block; margin-top: 4px; }
+/* On a phone every choice is a full-width button that is easy to tap. */
+@media (max-width: 760px) {
+  .fit-options { flex-direction: column; }
+  .fit-options .btn.small { padding: 10px 12px; font-size: 14px; text-align: left; }
+}
+.hint.ok { color: #55efc4; margin-bottom: 0; }
+
+/* ---------- Pin on a planned block ---------- */
+.cal-item.block { padding-right: 22px; }
+.pin-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+  line-height: 22px;
+  text-align: center;
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.pin-btn:hover, .pin-btn[aria-pressed='true'] { opacity: 1; filter: none; }
+.cal-item.block.pinned { border-left-style: double; }
+@media (max-width: 760px) {
+  .pin-btn { width: 30px; height: 30px; line-height: 30px; font-size: 13px; }
+  .cal-item.block { padding-right: 30px; }
+}
+
+/* ---------- Changed on another device ---------- */
+.conflict-notice { border: 1px solid #f5d27a; border-radius: 10px; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.conflict-notice ul { margin: 0; padding-left: 18px; color: var(--text-dim); }
+
+/* ---------- Day shape (P4) ---------- */
+.offer-card {
+  margin: 12px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.day-shape details.advanced { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.day-shape details.advanced summary { cursor: pointer; color: var(--text-dim); margin-bottom: 8px; }
+.day-shape h3 { font-size: 13px; color: var(--text-dim); font-weight: 600; margin: 12px 0 6px; }
+.shape-field { display: flex; flex-direction: column; gap: 2px; }
+.shape-field.invalid input { border-color: var(--danger); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent-text); font-size: 12px; cursor: pointer; align-self: flex-start; }
+.workday-row.invalid input { border-color: var(--danger); }
+details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px; margin-bottom: 8px; }
+
+/* Today (a server from P5 on): one thing to do, free or not and until when; the rest is quiet. */
+.today { max-width: 560px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 14px; }
+.today-header { display: flex; align-items: center; gap: 12px; }
+.today-header h1 { flex: 1; font-size: 22px; }
+.today-asof { color: var(--text-dim); font-size: 12px; }
+.today-label { color: var(--text-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin-right: 6px; }
+.today-now { color: var(--text-dim); }
+.today-next { background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.today-action { font-size: 20px; font-weight: 600; }
+.today-action .link-btn { font-size: inherit; font-weight: inherit; color: var(--text); text-align: left; }
+.today-why { color: var(--text-dim); margin-top: 6px; }
+.today-alts { list-style: none; margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.today-alt { color: var(--text-dim); font-size: 13px; }
+.today-alt .link-btn { font-size: inherit; }
+.today-free { font-size: 16px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); }
+.today-free.free { border-color: #2e7d5b; background: rgba(46, 125, 91, .12); }
+.today-free.busy { background: var(--bg-2); }
+.today-estimate { margin-top: 6px; font-size: 12px; color: var(--text-dim); }
+.today-estimate summary { cursor: pointer; }
+.today-caution { color: #f0b429; }
+.today-commitment, .today-open { color: var(--text-dim); }
+/* Phase 10: what is due at home, a tick each, and a tired day; plain, no colour of alarm. */
+.today-home { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.home-tick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.home-tick input { width: 20px; height: 20px; margin: 0; }
+.today-easy { color: var(--text-dim); }
+/* Tasks → Home (Phase 10): the list, the starter list and the form of one thing kept up. */
+.home { display: flex; flex-direction: column; gap: 12px; }
+.home-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.home-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.home-row input[type="number"] { width: 4.5em; }
+.home-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; }
+.home-field { display: flex; flex-direction: column; gap: 4px; }
+.today-more { border-top: 1px solid var(--border); padding-top: 10px; }
+.today-more summary { cursor: pointer; color: var(--text-dim); }
+.today-more[open] summary { margin-bottom: 8px; }
+.today-overload { margin-bottom: 8px; }
+.today-deadlines { list-style: none; display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.today-deadlines .obligation.behind, .today-deadlines .obligation.at_risk { color: #f0b429; }
+.today-check { margin-top: 10px; background: var(--bg-2); border-radius: 10px; padding: 10px 12px; }
+.cal-item.block.tentative { border-left-style: dashed; opacity: .8; }
+.why-here { margin-bottom: 8px; }
+.day-type-menu .extra-hours { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding: 6px 10px; color: var(--text-dim); font-size: 12px; }
+.day-type-menu .extra-hours button { color: var(--accent-text); padding: 0; width: auto; }
+
+/* ---------- Taking a change back (6a) ---------- */
+/* One line above the toast, for ten seconds: "‘Report’ deleted · Undo". */
+.undo-bar {
+  position: fixed;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-size: 14px;
+  z-index: 201;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.undo-bar .link-btn { font-size: 14px; font-weight: 600; padding: 4px 2px; }
+@media (max-width: 760px) {
+  .undo-bar { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+.changes-fold { margin-top: 8px; }
+.changes-fold summary { cursor: pointer; }
+.changes-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.change-when { color: var(--text-dim); font-size: 12px; }
+.change-who { color: var(--accent-text); font-size: 12px; }
+.change.undone .change-what { text-decoration: line-through; color: var(--text-dim); }
+.change .hint { margin: 0; display: inline; }
+.change .change-note { display: block; color: #f5d27a; }
+.autonomy-switch { display: block; font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+/* Phase 11: what Flow learned, under its switch; quiet, one line each. */
+.learned-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-dim); display: flex; flex-direction: column; gap: 2px; }
+/* "Plan the rest of today again": quiet, where "Start my day" is; its answer for a minute below. */
+.today-header .today-reset { font-size: 13px; align-self: center; }
+/* 12b: a day two devices started, said quietly where the start button was. */
+.today-header .today-started { margin: 0; font-size: 13px; color: var(--text-dim); align-self: center; }
+.today-reset-said { font-size: 14px; }
+.today-reset-said p { margin: 4px 0; }
+.today-check .btn, .today-check .link-btn { margin-top: 6px; }
+
+/* A focus session on Today (6b): one line, three buttons, the rest behind More. */
+.today-action .btn.small { margin-left: 10px; vertical-align: middle; font-size: 13px; font-weight: 600; }
+.session { background: var(--bg-2); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.session-line { font-size: 18px; font-weight: 600; }
+.session.paused .session-line { color: var(--text-dim); }
+.session-buttons { align-items: center; flex-wrap: wrap; }
+.session-buttons .btn { min-height: 40px; }
+.session-more summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 8px 4px; }
+.session-more[open] { display: flex; flex-direction: column; gap: 10px; }
+.session-more .link-btn { font-size: 14px; }
+.session-more .link-btn.danger { color: var(--danger); }
+.session-refusal { display: flex; flex-direction: column; gap: 6px; }
+.session-refusal .link-btn { font-size: 13px; color: var(--text-dim); }
+/* The block of a running session on the calendar: drawn as running, never as one that may move. */
+.block.running { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* 7a: what Flow said that waits for an answer (Today), its buttons in the list, and quiet. */
+.nudge-line { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg-2); }
+.nudge-detail { margin: 0 0 6px; }
+.nudge-answers { gap: 6px; flex-wrap: wrap; }
+.nudge-quiet { margin: 6px 0 0; color: var(--text-dim); font-size: 13px; }
+.notif-panel .nudge-quiet { margin: 0 0 10px; }
+.nudge-row .nudge-answers { margin-top: 6px; }
+.nudge-row.level-3 { border-left: 3px solid #f0b429; padding-left: 10px; }
+.nudge-why { flex-basis: 100%; margin-top: 4px; font-size: 14px; }
+.nudge-why p { margin: 2px 0; }
+.nudge-why ul { margin: 4px 0; padding-left: 18px; }
+
+/* 8a: the two tabs of Tasks, and the Projects tab. The count against the limit is plain text, never a colour of alarm. */
+.tabs { display: flex; gap: 4px; margin: 0 0 12px; border-bottom: 1px solid var(--border); }
+.tabs button { background: none; border: none; color: inherit; padding: 8px 12px; cursor: pointer; border-bottom: 2px solid transparent; }
+.tabs button.active { border-bottom-color: currentColor; font-weight: 600; }
+.projects-view { display: flex; flex-direction: column; gap: 8px; }
+.project-group { display: flex; flex-direction: column; gap: 6px; }
+.project-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; }
+.project-head, .project-next { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.project-name { font-weight: 600; overflow-wrap: anywhere; text-align: left; }
+.project-note { margin: 0; overflow-wrap: anywhere; }
+/* What an active project lacks (8b): plain, no colour of alarm. */
+.project-marks { margin: 0; overflow-wrap: anywhere; }
+.project-new label, .limit-ways label { display: flex; align-items: center; gap: 6px; }
+.limit-question { max-width: 520px; }
+.limit-active { padding-left: 18px; margin: 8px 0; }
+.limit-ways { flex-wrap: wrap; gap: 8px; }
+.project-notes { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+.project-notes ul { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.project-notes li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.project-notes textarea, .note-new textarea { width: 100%; }
+.project-finish { display: flex; flex-direction: column; gap: 4px; }
+.today-resume summary { cursor: pointer; overflow-wrap: anywhere; }
+.today-resume p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-note { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.session-note textarea { width: 100%; }
+
+/* "Am I forgetting anything?" (8b): an answer on asking, beside the brief; quiet, never an alert. */
+.today-loops { margin-top: 8px; }
+.loops-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+/* Phase 11: the last seven days, at the foot of the opened brief; a learned margin's sentence under its deadline. */
+.today-week-link { margin-top: 8px; }
+.today-week { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.today-week p { margin: 0; }
+.today-deadlines .today-why { margin: 2px 0 0; font-size: 0.9em; }
+.loops-group ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.loops-group li { overflow-wrap: anywhere; }
+
+/* Remembered (9a): the owner's words, kept to find again. */
+.remembered { display: flex; flex-direction: column; gap: 8px; }
+.memory-list { list-style: none; display: flex; flex-direction: column; gap: 10px; padding: 0; }
+.memory-row { overflow-wrap: anywhere; white-space: pre-wrap; display: flex; flex-direction: column; gap: 4px; }
+.memory-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.memory-forget { display: flex; flex-direction: column; gap: 6px; }
+.chat-msg .link-btn { margin-left: 6px; }
+/* What the model is sent (9a), and the line when its address is not on the owner's network. */
+.model-sent { margin-top: 12px; }
+.model-sent .warning { color: var(--warn, #e17055); }
+.model-sent ul { margin: 0; padding-left: 18px; }
+
+/* Phase 12a: where an event is, as its calendar or its owner wrote it (the event's form). */
+.event-where { margin: 0 0 8px; overflow-wrap: anywhere; }
+
+/* Phase 12a: Settings → Ways there, one line per remembered place. */
+.ways-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.way-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.way-label { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.way-row input[type="number"] { width: 4.5rem; }
+/* 12b: what Flow knows right now, under the Home Assistant tokens. */
+.signals-known { margin-top: 12px; }
+.signals-known h3 { font-size: 15px; margin: 0 0 6px; }
+.signals-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.signals-list li { padding: 4px 0; border-bottom: 1px solid var(--border); }
+
+/* ---------- A row's own button, drawn over the whole row (the task list, a planned block) ---------- */
+.task-row { position: relative; }
+.row-open { padding: 0; text-align: left; }
+.row-open::after { content: ''; position: absolute; inset: 0; }
+.task-row .check, .task-row .task-meta button, .pin-btn { z-index: 1; }
+.task-row .check, .task-row .task-meta button { position: relative; }
+
+/* ---------- Settings: a link to each block ---------- */
+.jump-links { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.jump-links a { color: var(--accent-text); text-decoration: none; }
+.jump-links a:hover { text-decoration: underline; }
+
+/* Read by a screen reader, not drawn. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------- Focus and motion ---------- */
+/* What the keyboard is on is always drawn: a ring on every focusable thing (fields keep their border too). */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* A box with an outline of its own (at risk, running) draws the ring instead while it has the keyboard. */
+.cal-item.block.at-risk:focus-visible, .cal-item.event.at-risk:focus-visible, .block.running:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Asked for less motion, nothing pulses or slides. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

@@ -4,6 +4,10 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 let server;
 let ollama;
@@ -14,14 +18,15 @@ const draft = (fields = {}) => JSON.stringify({
   title: 'Finish pricing deck', description: '', priority: 'high', duration_minutes: 120,
   deadline: null, project: null, category: 'work', ...fields,
 });
-const aiTask = (text) => server.api('/ai/task', { method: 'POST', body: { text } });
+// The task draft is the dialog's (/ai/assist): a model reply with no other action is a task (review B3).
+const aiTask = (text) => server.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: text ?? '' }] } });
 const transcribe = (body, type = 'audio/webm') => fetch(`${server.url}/api/ai/transcribe`, { method: 'POST', headers: { 'Content-Type': type }, body })
   .then(async (r) => ({ status: r.status, data: await r.json() }));
 const setUrls = (o, w) => server.api('/settings', { method: 'PUT', body: { ollama: { url: o, model: 'test-model' }, whisper: { url: w, model: 'small' } } });
 
 before(async () => {
   [ollama, whisper] = await Promise.all([startFake(), startFake()]);
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
 });
 after(async () => {
   await server?.stop();
@@ -34,6 +39,13 @@ beforeEach(async () => {
 });
 
 describe('happy paths', () => {
+  test('review B3: the old task route answers a plain refusal and never reaches the model', async () => {
+    const r = await server.api('/ai/task', { method: 'POST', body: { text: 'call mum' } });
+    assert.deepEqual([r.status, r.data.code], [410, 'gone']);
+    assert.match(r.data.error, /^This version of Flow no longer drafts a task this way/);
+    assert.equal(ollama.calls.length, 0);
+  });
+
   test('text becomes a task draft; the model gets the schema, the text and today\'s date', async () => {
     ollama.on('POST /api/chat', chatReply(draft()));
     const { status, data } = await aiTask('finish the pricing deck, two hours, high priority');
@@ -45,9 +57,9 @@ describe('happy paths', () => {
     const req = ollama.calls[0].json;
     assert.equal(req.model, 'test-model');
     assert.equal(req.stream, false);
-    assert.deepEqual(req.format.required, ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category']);
+    for (const field of ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category']) assert.ok(req.format.required.includes(field), field);
     assert.equal(req.messages[1].content, 'finish the pricing deck, two hours, high priority');
-    assert.match(req.messages[0].content, new RegExp(`Current local date and time: ${new Date().toISOString().slice(0, 10)}`));
+    assert.match(req.messages[0].content, new RegExp(`Current local date and time: ${new Date(clock()).toISOString().slice(0, 10)}`));
   });
 
   test('durations are rounded to 15 minutes and deadlines parsed', async () => {
@@ -58,14 +70,26 @@ describe('happy paths', () => {
     assert.equal(data.draft.category, 'personal');
   });
 
-  test('a named project is matched case-insensitively, or created if new', async () => {
+  test('a named project is matched; a new one is only proposed', async () => {
     const { data: existing } = await server.api('/projects', { method: 'POST', body: { name: 'Launch' } });
     ollama.on('POST /api/chat', chatReply(draft({ project: 'launch' })));
-    assert.equal((await aiTask('for the launch')).data.draft.project_id, existing.id);
-    ollama.on('POST /api/chat', chatReply(draft({ project: 'Q3 Sprint' })));
+    const matched = (await aiTask('for the launch')).data.draft;
+    assert.equal(matched.project_id, existing.id);
+    assert.equal('new_project' in matched, false);
+    ollama.on('POST /api/chat', chatReply(draft({ project: `  Q3 Sprint ${'x'.repeat(100)}` })));
     const { data } = await aiTask('for the q3 sprint');
-    const created = (await server.api('/projects')).data.find((p) => p.name === 'Q3 Sprint');
-    assert.equal(data.draft.project_id, created.id);
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, `Q3 Sprint ${'x'.repeat(70)}`, 'trimmed, at most 80 characters');
+    assert.equal((await server.api('/projects')).data.some((p) => p.name.startsWith('Q3 Sprint')), false, 'nothing is created before the task is saved');
+  });
+
+  test('a finished project of that name is not matched: a new one is proposed (review H2)', async () => {
+    const { data: old } = await server.api('/projects', { method: 'POST', body: { name: 'Harvest' } });
+    await server.api(`/projects/${old.id}`, { method: 'PATCH', body: { status: 'done' } });
+    ollama.on('POST /api/chat', chatReply(draft({ project: 'harvest' })));
+    const { data } = await aiTask('for the harvest');
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, 'harvest');
   });
 
   test('JSON wrapped in chatter is still understood', async () => {
@@ -261,12 +285,12 @@ describe('happy paths: formats and defaults', () => {
   });
 
   test('empty Ollama and Whisper settings fall back to the server defaults', async () => {
-    const own = await startServer({ OLLAMA_URL: ollama.url, OLLAMA_MODEL: 'env-model', WHISPER_MODEL: 'env-whisper' });
+    const own = await startServer({ ...pinnedClock(clock), OLLAMA_URL: ollama.url, OLLAMA_MODEL: 'env-model', WHISPER_MODEL: 'env-whisper' });
     try {
       await own.api('/settings', { method: 'PUT', body: { ollama: { url: '', model: '' }, whisper: { url: whisper.url, model: '' } } });
       ollama.on('POST /api/chat', chatReply(draft()));
       whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });
-      assert.equal((await own.api('/ai/task', { method: 'POST', body: { text: 'x' } })).status, 200);
+      assert.equal((await own.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: 'x' }] } })).status, 200);
       assert.equal(ollama.calls[0].json.model, 'env-model');
       await fetch(`${own.url}/api/ai/transcribe`, { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: new Uint8Array(100) });
       assert.match(whisper.calls[0].text, /name="model"\r\n\r\nenv-whisper/);

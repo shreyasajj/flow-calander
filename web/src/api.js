@@ -28,6 +28,20 @@ export function authHeaders(extra = {}) {
   return h;
 }
 
+/** The server refused the session: forget the token and let the app ask to sign in again. */
+export function sessionEnded() {
+  localStorage.removeItem('flow_token');
+  window.dispatchEvent(new Event('flow:unauthorized'));
+}
+
+// The undo line (components/UndoBar.jsx) hears of every write this page makes that can be taken
+// back: a server from 6a on answers a write with `journal: { id, summary, undoable }`. An older
+// server sends none, and then nothing is heard.
+let journalListener = null;
+export function setJournalListener(listener) {
+  journalListener = listener;
+}
+
 export async function api(path, options = {}) {
   const res = await fetch(apiUrl(path), {
     ...options,
@@ -35,13 +49,34 @@ export async function api(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   if (res.status === 401) {
-    localStorage.removeItem('flow_token');
-    window.dispatchEvent(new Event('flow:unauthorized'));
-    throw new Error('Unauthorized');
+    sessionEnded();
+    throw Object.assign(new Error('Unauthorized'), { status: 401 });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  // A 409 conflict carries the row as the server has it now (`current`), so the edit can be shown against it;
+  // a question the server asks (8a, `over_limit`) carries its facts in the whole body (`body`).
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code, fields: data.fields, current: data.current, body: data });
+  if (options.method && data?.journal?.undoable) journalListener?.(data.journal);
   return data;
+}
+
+/**
+ * A file from the server (a GET with the session, as api() sends it), read as it came: not through
+ * api()'s JSON. → { blob, name }, `name` from Content-Disposition, or null where the page cannot read
+ * that header (a page on another origin is not shown it). Throws as api() does.
+ */
+export async function getFile(path) {
+  const res = await fetch(apiUrl(path), { headers: authHeaders() });
+  if (res.status === 401) {
+    sessionEnded();
+    throw Object.assign(new Error('Unauthorized'), { status: 401 });
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code });
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? null;
+  return { blob: await res.blob(), name };
 }
 
 export const get = (path) => api(path);

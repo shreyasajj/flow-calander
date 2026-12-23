@@ -3,21 +3,66 @@ import { createOidc } from './oidc.js';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { rebuildSchedule } from './scheduler.js';
-import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
-import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
-import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper } from './ai.js';
-import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
-import { dayKey } from './recurrence.js';
-import { trimTrailingSlashes } from './url.js';
+import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
+import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay, actOn } from './scheduler.js';
+import { actorOf, quoted, dataChanges, uncounted } from './journal.js';
+import { bumpRevision, readPlan, getKv, setKv } from './plan-store.js';
+import { createDispatcher } from './events.js';
+import { startTick, every } from './tick.js';
+import { tickNudges, legacyList, markRead, clearList, answerNudge, setQuiet, waitOn, endWait } from './nudge-store.js';
+import { trustProxySetting, listenOptions, tickOptions } from './config.js';
+import { givenAddress } from './attendance.js';
+import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
+import { assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
+import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
+import { trimTrailingSlashes, isLocalAddress } from './url.js';
+import { PROMPTS, NEVER } from './prompt-manifest.js';
+import { normalizeTask, normalizeTravel, insertTask } from './tasks.js';
+import { WaitError } from './waiting.js';
+import { taskFromBody, changeTask, changeTaskBy } from './tasks-store.js';
+import { installCapture } from './routes/capture.js';
+import { installAuth, installTokens } from './routes/auth.js';
+import { installSchedule } from './routes/schedule.js';
+import { installDay } from './routes/day.js';
+import { installProfile } from './routes/profile.js';
+import { installToday } from './routes/today.js';
+import { installExport } from './routes/export.js';
+import { installJournal } from './routes/journal.js';
+import { installFocus } from './routes/focus.js';
+import { installNudges } from './routes/nudges.js';
+import { installProjects } from './routes/projects.js';
+import { installLoops } from './routes/loops.js';
+import { installMemories } from './routes/memories.js';
+import { installUpkeep } from './routes/upkeep.js';
+import { installLearning } from './routes/learning.js';
+import { installPlaces } from './routes/places.js';
+import { installSignals } from './routes/signals.js';
+import { pruneSignals } from './signals-store.js';
+import { addMemory, findMemories } from './memory-store.js';
+import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
+import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
+import { resetMyDay } from './reset.js';
+import { learnIfDue } from './learning-store.js';
+import { keepWithinBounds } from './retention.js';
+import { backupIfDue } from './backup.js';
+import { profileValues } from './profile.js';
+import { dayOf } from './day-windows.js';
+import { refuseCrossSite } from './cross-site.js';
+import { insertEvent, takeTime } from './time-off.js';
+import { teach, statedTravel, locationFrom, writeImportedTravel, clearPlaces } from './places-store.js';
+import { learnedWords, useForEveryWords } from './places.js';
+import { undo } from './undo.js';
+import { installGuard, policyOf, LEVELS } from './autonomy.js';
+import { safeEqual } from './auth.js';
+import { validateSettings, notifyNotReady } from './settings.js';
+import { deliver, channelToken, addressChanged, originOf } from './nudge-channels.js';
+import { hoursFromWindows, applyHours } from './day-profiles.js';
+import { findOrCreateProject, openProjectNamed } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
-const PASSWORD = process.env.APP_PASSWORD || '';
 const oidc = createOidc(process.env, db);
-const authRequired = Boolean(PASSWORD || oidc);
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
 // so rate limits apply per client instead of per proxy.
@@ -57,7 +102,7 @@ app.use('/api', (req, res, next) => {
   if (originAllowed(origin)) {
     res.set('Access-Control-Allow-Origin', origin);
     res.set('Vary', 'Origin');
-    res.set('Access-Control-Allow-Headers', 'Content-Type, x-auth-token');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, x-auth-token, Idempotency-Key');
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.set('Access-Control-Max-Age', '86400');
   }
@@ -65,128 +110,194 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use(express.json());
+// A write another website's page could send without asking first (a form, plain text, or no body,
+// from a browser: it carries an Origin) is refused before anything reads it, with or without
+// sign-in (cross-site.js). Flow's page sends JSON; tools and Home Assistant send no Origin.
+app.use('/api', refuseCrossSite);
 
+// Only below /api, where the error handler at the end answers a body that is not JSON without
+// repeating or logging it; no other path reads a body.
+app.use('/api', express.json());
+
+// Sign-in, sign-out and the guard for the rest of /api; before oidc.install, so a password
+// session's sign-out is handled first.
+const { required: authRequired } = installAuth(app, { db, env: process.env, oidc, loginLimiter });
 oidc?.install(app, loginLimiter);
 
 // Lets the app's "connect to server" screen verify it found a Flow server.
 app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired }));
-app.get('/api/auth', (req, res) => res.json(oidc
-  ? { required: authRequired, oidc: true, password: Boolean(PASSWORD), authenticated: oidc.authenticated(req) }
-  : { required: authRequired }));
-app.post('/api/auth/login', loginLimiter, (req, res) => {
-  if (!PASSWORD) return oidc
-    ? res.status(401).json({ error: 'Sign in with Authelia' })
-    : res.json({ ok: true });
-  if (req.body?.password === PASSWORD) return res.json({ ok: true, token: PASSWORD });
-  res.status(401).json({ ok: false, error: 'Wrong password' });
+
+// Stored settings an earlier version could not have read are put right (and the owner told) before
+// anything uses them. Then the planning zone: the capture loop's first pass runs at once and reads local times.
+repairSettings();
+applyTimeZone(getSettings().timeZone);
+// Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
+// revision; HTTP writes move it through the counter installSchedule adds.
+const events = createDispatcher();
+for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed', 'nudges.changed', 'learning.changed']) events.on(type, () => bumpRevision(db));
+// Every replan goes through here, naming why it ran (stored with the plan).
+const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
+const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
+const journalClock = { makeId: uid, now: () => Date.now() };
+// Every act that is not the owner's is held to the autonomy table (autonomy.js).
+installGuard(db, { getSettings });
+/**
+ * Run `fn`, the write of a request, as one act of the request's actor (the owner, or an
+ * integration by its token), with the plan before it kept for its undo (scheduler.js actOn). Marks
+ * the request as journaled, so it leaves no audit line. → { value, journal, link(schedule) }
+ */
+function acting(req, res, meta, fn) {
+  res.locals.journaled = true;
+  return actOn(db, { actor: actorOf(req.principal), ...meta }, fn, journalClock);
+}
+// First below the sign-in, so its revision counter sees every route after it.
+installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
+installTokens(app, { db, required: authRequired, uid });
+installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
+installProfile(app, { db, replan: replanNow, now: () => Date.now(), clearPlaces: (req) => clearPlaces(db, Date.now(), planDeps, { all: true, locations: true }, { actor: actorOf(req.principal) }) });
+installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
+installExport(app, { db, now: () => Date.now(), zone: () => getSettings().timeZone });
+installFocus(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
+installNudges(app, { db, deps: { ...planDeps, fetch, log: console.warn }, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
+installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
+// Searches of what was remembered, and those that found nothing: counts, never words (GET /api/status).
+// Kept in kv so they survive a restart (Phase 11, E4); written as bookkeeping inside the request that
+// searched (a POST that already stored its command row): no revision moves and no line is left.
+const searched = (found) => uncounted(db, () => {
+  const bump = (key) => setKv(db, key, String(Number(getKv(db, key) ?? 0) + 1));
+  bump('memory_searches');
+  if (!found) bump('memory_misses');
 });
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options),
+  // The commands of P6 said aloud: each one act of the speaker, linked to the sentence.
+  voice: {
+    reset: (now, who) => resetMyDay(db, now, planDeps, who),
+    take: (now, query, who) => takeTime(db, now, planDeps, query, who),
+    undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
+    // A focus session by voice: never with force ("anyway" is the page's).
+    focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
+      : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
+    // 7b: an answer to the nudge just said, and quiet, by voice.
+    answerNudge: (now, answer, who) => answerNudge(db, now, planDeps, { ...answer, via: 'voice', ...who }),
+    quiet: (now, body, who) => setQuiet(db, now, planDeps, body, who),
+    // 8a: a note kept, and a project paused or activated, by voice.
+    checkpoint: (now, body, who) => addCheckpoint(db, now, planDeps, body, who),
+    projectState: (now, id, body, who) => changeProject(db, now, planDeps, id, body, who),
+    // 8b: a wait said, and ended, by voice.
+    wait: (now, id, body, who) => waitOn(db, now, planDeps, id, body, who),
+    release: (now, id, who) => endWait(db, now, planDeps, id, who),
+    // Phase 9: not before a day, under a project, done, by voice: the page's own update.
+    changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
+    // Phase 9: "remember that …", by voice or the capture box.
+    memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId: uid }),
+    // Phase 9: what was remembered, asked for by voice (Decision 9: a say token hears it).
+    memories: (now, query, filters) => {
+      const found = findMemories(db, query, filters);
+      searched(found.count > 0);
+      return found;
+    },
+  } });
 
-app.use('/api', (req, res, next) => {
-  // /federation and /feed are authenticated separately (buddy secret / feed token).
-  if (req.path.startsWith('/auth') || req.path === '/health' || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
-  // Header tokens (APP_PASSWORD or a native-app OIDC session) carry no ambient credentials.
-  const tokenValid = (PASSWORD && req.headers['x-auth-token'] === PASSWORD) || oidc?.appAuthenticated(req);
-  const sessionValid = oidc?.authenticated(req);
-  if (authRequired && !tokenValid && !sessionValid) {
-    return res.status(401).json({ error: 'Unauthorized' });
+/** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */
+const refusedTask = (res, e) => res.status(400).json({ error: e.message, ...(e instanceof WaitError ? { code: e.code, fields: e.fields } : {}) });
+
+/**
+ * Whether an edit was made from an older copy of `row`: the request names a `version` and it is
+ * not the stored one. No version (absent or null: an older client, a one-field quick action) is
+ * never stale; a version of another type never matches. Checked and written in one synchronous
+ * handler, so two requests cannot interleave between the check and the write.
+ */
+const isStale = (body, row) => body.version !== undefined && body.version !== null && body.version !== row.version;
+/** 409 for a stale edit, with the row as it is now (docs/API.md §4.2). */
+const conflict = (res, error, current) => res.status(409).json({ error, code: 'conflict', current });
+
+/**
+ * Answer a write with the plan made after it. The write is already stored: when the replan fails,
+ * it is still answered as saved, with the stored plan; replan has set kv plan_dirty, so the tick
+ * plans again. `acted` (the write's act, from acting): the reply gains its `journal`, and the plan
+ * the replan stored is linked to its line.
+ */
+function respondWithSchedule(res, extra, reason, options = {}, acted = undefined) {
+  let schedule;
+  try {
+    schedule = replanNow(reason, { inputsChanged: true, ...options });
+    acted?.link(schedule);
+  } catch (e) {
+    console.warn(`replan after ${reason} failed:`, e.name);
+    schedule = readPlan(db);
   }
-  if (sessionValid && !tokenValid && !oidc.safeRequest(req)) {
-    return res.status(403).json({ error: 'Invalid request origin' });
-  }
-  next();
-});
-
-const PRIORITIES = new Set(['asap', 'high', 'medium', 'low']);
-const STATUSES = new Set(['todo', 'in_progress', 'done']);
-const CATEGORIES = new Set(['work', 'personal']);
-
-function respondWithSchedule(res, extra = {}) {
-  const schedule = rebuildSchedule();
-  res.json({ ...extra, schedule });
+  res.json({ ...extra, schedule, ...(acted ? { journal: acted.journal } : {}) });
 }
 
 // ---------- Projects ----------
-app.get('/api/projects', (req, res) => {
-  res.json(db.prepare('SELECT * FROM projects ORDER BY created_at').all());
-});
-app.post('/api/projects', (req, res) => {
-  const { name, color = '#6c5ce7' } = req.body || {};
-  if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });
-  const project = { id: uid(), name: name.trim(), color, created_at: Date.now() };
-  db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-    .run(project.id, project.name, project.color, project.created_at);
-  res.json(project);
-});
-app.patch('/api/projects/:id', (req, res) => {
-  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
-  if (!project) return res.status(404).json({ error: 'Not found' });
-  const name = req.body?.name?.trim() || project.name;
-  const color = req.body?.color || project.color;
-  db.prepare('UPDATE projects SET name = ?, color = ? WHERE id = ?').run(name, color, project.id);
-  res.json({ ...project, name, color });
-});
-app.delete('/api/projects/:id', (req, res) => {
-  db.prepare('UPDATE tasks SET project_id = NULL WHERE project_id = ?').run(req.params.id);
-  db.prepare('DELETE FROM projects WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
-});
+installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
+installLoops(app, { db, deps: planDeps, now: () => Date.now() });
+installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installUpkeep(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installLearning(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installPlaces(app, { db, now: () => Date.now(), planDeps, actorOf: (req) => actorOf(req.principal) });
+installSignals(app, { db, now: () => Date.now(), deps: planDeps });
 
 // ---------- Tasks ----------
-function normalizeTask(body, existing = {}) {
-  const t = {
-    title: body.title?.trim() ?? existing.title,
-    description: body.description ?? existing.description ?? '',
-    project_id: body.project_id !== undefined ? body.project_id : existing.project_id ?? null,
-    priority: body.priority ?? existing.priority ?? 'medium',
-    duration_minutes: Math.max(15, Number(body.duration_minutes ?? existing.duration_minutes ?? 30)),
-    min_chunk_minutes: Math.max(15, Number(body.min_chunk_minutes ?? existing.min_chunk_minutes ?? 30)),
-    deadline_ts: body.deadline_ts !== undefined ? body.deadline_ts : existing.deadline_ts ?? null,
-    status: body.status ?? existing.status ?? 'todo',
-    category: body.category ?? existing.category ?? 'work',
-  };
-  if (!t.title) throw new Error('Title is required');
-  if (!PRIORITIES.has(t.priority)) throw new Error('Invalid priority');
-  if (!STATUSES.has(t.status)) throw new Error('Invalid status');
-  if (!CATEGORIES.has(t.category)) throw new Error('Invalid category');
-  t.min_chunk_minutes = Math.min(t.min_chunk_minutes, t.duration_minutes);
-  return t;
-}
-
 app.get('/api/tasks', (req, res) => {
-  res.json(db.prepare('SELECT * FROM tasks ORDER BY created_at').all());
+  res.json(withNotPlanned(db, db.prepare('SELECT * FROM tasks ORDER BY created_at').all()));
 });
 app.post('/api/tasks', (req, res) => {
+  const body = req.body || {};
+  // new_project: a project the assistant proposed, created together with the task (or not at all).
+  if (body.new_project !== undefined && typeof body.new_project !== 'string') return res.status(400).json({ error: 'Invalid project name' });
+  const newProject = body.new_project?.trim().slice(0, 80);
+  // Phase 9: a page that can show the limit's question says ask_limit; as_idea and force are its answers.
+  const odd = ['ask_limit', 'as_idea', 'force'].find((k) => body[k] !== undefined && typeof body[k] !== 'boolean');
+  if (odd) return res.status(400).json({ error: `Invalid ${odd}` });
+  const made = newProject && !body.project_id && !openProjectNamed(db, newProject);
+  const limit = made && body.ask_limit && !body.as_idea ? limitAnswer(db, Date.now(), planDeps, { id: null }) : null;
+  if (limit && !body.force) return res.status(409).json(limit);
+  const id = uid();
   try {
-    const t = normalizeTask(req.body || {});
-    const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
-    db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
-      VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
-    respondWithSchedule(res, { task });
+    const acted = acting(req, res, {
+      verb: 'task.create', summary: (t) => `${quoted(t.title)} added`, entity: { type: 'task', id },
+      ...(limit ? { reason: { override: 'over_limit', limit: limit.limit, active_count: limit.active_count } } : {}),
+    }, () => {
+      const fields = taskFromBody(db, body, {}, Date.now());
+      if (newProject && !fields.project_id) {
+        fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now(), ...(made && body.as_idea ? { status: 'idea' } : {}) }).id;
+      }
+      return insertTask(db, fields, { id, now: Date.now() });
+    });
+    respondWithSchedule(res, { task: withNotPlanned(db, acted.value) }, 'task.changed', {}, acted);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    refusedTask(res, e);
   }
 });
 app.patch('/api/tasks/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
+  if (isStale(req.body || {}, existing)) return conflict(res, 'This task was changed somewhere else', existing);
   try {
-    const t = normalizeTask(req.body || {}, existing);
-    const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
-    db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
-      priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
-      deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at WHERE id=@id`)
-      .run({ ...t, completed_at, id: existing.id });
-    respondWithSchedule(res, { task: { ...existing, ...t, completed_at } });
+    // tasks-store.js: the same update a sentence makes (Phase 9).
+    const out = changeTask(db, Date.now(), planDeps, existing, req.body || {}, { act: (meta, write) => acting(req, res, meta, write), actor: actorOf(req.principal) });
+    if (out.same) {
+      res.locals.journaled = true;
+      return res.json({ task: withNotPlanned(db, out.same), schedule: readPlan(db), journal: null });
+    }
+    respondWithSchedule(res, { task: withNotPlanned(db, out.task) }, 'task.changed', {}, out.acted);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    refusedTask(res, e);
   }
 });
 app.delete('/api/tasks/:id', (req, res) => {
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  const task = db.prepare('SELECT title FROM tasks WHERE id = ?').get(req.params.id);
+  // Its open session ends first, a fact with its own line: the delete's undo brings the task and its
+  // sessions back, never a running one (one transaction, so nothing ends if the delete does not happen).
+  const acted = db.transaction(() => {
+    closeFor(db, Date.now(), req.params.id, { deps: planDeps, how: 'deleted', actor: actorOf(req.principal) });
+    return acting(req, res, { verb: 'task.delete', summary: () => `${quoted(task.title)} deleted`, entity: { type: 'task', id: req.params.id } }, () => {
+      releaseTaskNotes(db, req.params.id);
+      db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
+    });
+  })();
+  respondWithSchedule(res, {}, 'task.changed', {}, acted);
 });
 
 // ---------- Events ----------
@@ -203,92 +314,196 @@ const occurrenceOf = (seriesId, day) => {
   return all.find((e) => e.occurrence_day === day) ?? all[0] ?? null;
 };
 
+// A fixed repeat may keep the zone it is made in (`keep_zone: true`): it keeps its real moment when
+// the planning zone changes. The zone recorded is the planning zone when it is switched on.
 app.post('/api/events', (req, res) => {
-  const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false } = req.body || {};
-  if (!title?.trim() || !Number.isFinite(start_ts) || !Number.isFinite(end_ts) || end_ts <= start_ts) {
-    return res.status(400).json({ error: 'Title, start and end (after start) are required' });
+  const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false, keep_zone: keepZone } = req.body || {};
+  // Times are whole milliseconds, as every stored time is.
+  if (!title?.trim() || !Number.isInteger(start_ts) || !Number.isInteger(end_ts) || end_ts <= start_ts) {
+    return res.status(400).json({ error: 'Title, start and end (after start, in whole milliseconds) are required' });
   }
   const now = Date.now();
+  const summary = `${quoted(title.trim())} added`;
+  let travel;
   try {
-    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed });
+    travel = normalizeTravel(req.body);
+    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed, keep_zone: keepZone === true, zone: getSettings().timeZone, ...travel });
     if (fields) {
-      const series = createSeries(fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: { id: series.id, ...repeatInfo(series), fixed: series.fixed } });
+      // A repeat is recorded and cannot be undone here (it would have to undo every occurrence).
+      const acted = acting(req, res, { verb: 'event.create', summary, images: false, whyNot: 'repeating' }, () => createSeries(fields, now));
+      const series = acted.value;
+      const info = { id: series.id, ...repeatInfo(series), fixed: series.fixed, keep_zone: series.keep_zone };
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: info }, 'event.changed', {}, acted);
     }
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
-  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now };
-  db.prepare('INSERT INTO events (id, title, start_ts, end_ts, color, created_at) VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at)').run(event);
-  respondWithSchedule(res, { event });
+  // Phase 12a: a one-off event may say where it is, and its travel stated teaches that place.
+  let stated;
+  let location;
+  try {
+    stated = statedTravel(req.body, {}, travel);
+    location = locationFrom(db, req.body, {});
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  const { states, ...numbers } = stated;
+  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now, updated_at: now, version: 1, ...numbers, location };
+  let place = null;
+  const acted = acting(req, res, { verb: 'event.create', summary, entity: { type: 'event', id: event.id } }, () => {
+    insertEvent(db, event);
+    if (states) place = teach(db, now, event);
+  });
+  respondWithSchedule(res, { event: { ...event, way: eventRow(event.id).way }, ...placeReply(place, numbers) }, 'event.changed', {}, acted);
 });
+
+/** The reply's `place` after a statement (Phase 12a): with the page's sentence when it taught one, and the offer when the event's own number differs. */
+const placeReply = (place, travel) => {
+  if (!place) return {};
+  if (place.learned) return { place: { ...place, said: learnedWords(place, place.also) } };
+  return { place: place.differs ? { ...place, offer: useForEveryWords(travel, place) } : place };
+};
+
+/** The fields of an event that are Flow's own, not its calendar's: an imported event accepts a change of these. */
+const TRAVEL_FIELDS = ['travel_before_minutes', 'travel_after_minutes', 'travel_set'];
 
 // PATCH on an occurrence edits just that one (it becomes a one-off event)
 // unless `scope: 'series'`, which edits it and every later occurrence.
 app.patch('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  if (existing.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
   const body = req.body || {};
-  const e = {
-    title: body.title?.trim() || existing.title,
-    start_ts: Number.isFinite(body.start_ts) ? body.start_ts : existing.start_ts,
-    end_ts: Number.isFinite(body.end_ts) ? body.end_ts : existing.end_ts,
-    color: body.color || existing.color,
-  };
-  if (e.end_ts <= e.start_ts) return res.status(400).json({ error: 'End must be after start' });
-  const now = Date.now();
-  const update = () => db.prepare('UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color WHERE id=@id')
-    .run({ ...e, id: existing.id });
+  if (existing.source_id) {
+    // Its calendar owns it; only the travel around it is Flow's (it is carried across syncs).
+    const keys = Object.keys(body).filter((k) => k !== 'version');
+    if (!keys.length || !keys.every((k) => TRAVEL_FIELDS.includes(k))) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
+    if (isStale(body, existing)) return conflict(res, 'This event was changed somewhere else', eventRow(existing.id));
+    let stated;
+    try {
+      stated = statedTravel(body, existing, normalizeTravel(body, existing));
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    let place = null;
+    // Its calendar owns the row: recorded, not undone here. A place it teaches is the owner's (Phase 12a).
+    const acted = acting(req, res, { verb: 'event.update', summary: `${quoted(existing.title)} changed: travel`, entity: { type: 'event', id: existing.id }, images: false, whyNot: 'calendar' }, () => {
+      place = writeImportedTravel(db, Date.now(), existing, stated);
+    });
+    return respondWithSchedule(res, { event: eventRow(existing.id), ...placeReply(place, stated) }, 'event.changed', {}, acted);
+  }
+  // An occurrence regenerated by a series edit is a new row: a device holding the old one got 404 above.
+  if (isStale(body, existing)) return conflict(res, 'This event was changed somewhere else', eventRow(existing.id));
+  const series = existing.series_id ? getSeries(existing.series_id) : null;
+  let travel;
+  let states;
+  let location;
   try {
-    const series = existing.series_id ? getSeries(existing.series_id) : null;
-    if (series && body.scope === 'series') {
-      const fields = seriesFromEvent({
-        ...e,
-        repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
-        fixed: body.fixed !== undefined ? body.fixed : series.fixed,
-      });
-      if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
-        detachOccurrence(existing, { keep: true });
-        update();
-        deleteSeries(series.id);
-        return respondWithSchedule(res, { event: eventRow(existing.id) });
-      }
-      // Only the time changed: keep the series' anchor so its rhythm is unchanged.
-      if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
-      updateSeries(series.id, fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, dayKey(e.start_ts)) });
-    }
-    if (series) {
-      detachOccurrence(existing, { keep: true });
-    } else if (body.repeat) { // a one-off event starts repeating
-      const fields = seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed });
-      if (fields) {
-        db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
-        const created = createSeries(fields, now);
-        return respondWithSchedule(res, { event: occurrenceOf(created.id, fields.start_day) });
-      }
-    }
+    // A series edit starts from the series' travel; an edit of one event from that event's.
+    ({ states, ...travel } = statedTravel(body, existing, normalizeTravel(body, series && body.scope === 'series' ? series : existing)));
+    // Phase 12a: where it is, for a one-off event only (a repeat keeps no location: Decision 8).
+    location = series || body.repeat ? existing.location : locationFrom(db, body, existing);
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
-  update();
-  respondWithSchedule(res, { event: eventRow(existing.id) });
+  for (const k of ['start_ts', 'end_ts']) {
+    if (body[k] !== undefined && body[k] !== null && !Number.isInteger(body[k])) return res.status(400).json({ error: 'Start and end are whole milliseconds' });
+  }
+  const e = {
+    title: body.title?.trim() || existing.title,
+    start_ts: Number.isInteger(body.start_ts) ? body.start_ts : existing.start_ts,
+    end_ts: Number.isInteger(body.end_ts) ? body.end_ts : existing.end_ts,
+    color: body.color || existing.color,
+    ...travel,
+    location,
+  };
+  if (e.end_ts <= e.start_ts) return res.status(400).json({ error: 'End must be after start' });
+  // A one-off event saved as it is stored: nothing is written, no version moves (§4c.1).
+  if (!series && !body.repeat && Object.keys(e).every((k) => existing[k] === e[k])) {
+    res.locals.journaled = true;
+    return res.json({ event: eventRow(existing.id), schedule: readPlan(db), journal: null });
+  }
+  const now = Date.now();
+  // An edit through the API is a new version; moves the repeat layout makes are not.
+  const update = () => db.prepare(`UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color,
+    travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes, travel_set=@travel_set, location=@location,
+    version = version + 1, updated_at = @now WHERE id=@id`).run({ ...e, now, id: existing.id });
+  let acted;
+  let place = null;
+  try {
+    // A one-off event that starts repeating, as a series.
+    const starts = !series && body.repeat ? seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed, keep_zone: body.keep_zone === true, zone: getSettings().timeZone }) : null;
+    // Anything to do with a repeat is recorded and cannot be undone here.
+    const repeating = series || starts ? { images: false, whyNot: 'repeating' } : {};
+    acted = acting(req, res, { verb: 'event.update', summary: `${quoted(e.title)} changed`, entity: { type: 'event', id: existing.id }, ...repeating }, () => {
+      if (series && body.scope === 'series') {
+        const fields = seriesFromEvent({
+          ...e,
+          repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
+          fixed: body.fixed !== undefined ? body.fixed : series.fixed,
+          // Not mentioned (an older client): unchanged. A series that keeps a zone keeps that zone.
+          keep_zone: body.keep_zone !== undefined ? body.keep_zone === true : Boolean(series.keep_zone),
+          zone: series.zone ?? getSettings().timeZone,
+        });
+        if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
+          detachOccurrence(existing, { keep: true });
+          update();
+          deleteSeries(series.id);
+          return eventRow(existing.id);
+        }
+        // Only the time changed: keep the series' anchor so its rhythm is unchanged.
+        if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
+        updateSeries(series.id, fields, now);
+        return occurrenceOf(series.id, seriesDay(fields, e.start_ts));
+      }
+      if (series) {
+        detachOccurrence(existing, { keep: true });
+      } else if (starts) {
+        db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
+        const created = createSeries(starts, now);
+        return occurrenceOf(created.id, starts.start_day);
+      }
+      update();
+      if (states) place = teach(db, now, { ...existing, ...e });
+      return eventRow(existing.id);
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  respondWithSchedule(res, { event: acted.value, ...placeReply(place, travel) }, 'event.changed', {}, acted);
 });
 
 // DELETE on an occurrence skips just that day, or with ?scope=series removes the whole series.
 app.delete('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (existing?.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
-  if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
-  else if (existing?.series_id) detachOccurrence(existing, { keep: false });
-  else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  const repeating = existing?.series_id ? { images: false, whyNot: 'repeating' } : {};
+  const acted = acting(req, res, { verb: 'event.delete', summary: () => `${quoted(existing.title)} deleted`, entity: { type: 'event', id: req.params.id }, ...repeating }, () => {
+    if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
+    else if (existing?.series_id) detachOccurrence(existing, { keep: false });
+    else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+  });
+  respondWithSchedule(res, {}, 'event.changed', {}, acted);
 });
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
+// What is shown of a source: never its password.
+const SOURCE_SHOWN = 'id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at, own_address, own_address_given';
 app.get('/api/sources', (req, res) => {
-  res.json(db.prepare('SELECT id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
+  res.json(db.prepare(`SELECT ${SOURCE_SHOWN} FROM calendar_sources ORDER BY created_at`).all());
+});
+// Whose calendar it is, as the owner says (review M9): an address, "none" (nothing from it is taken
+// as declined) or null (found from the source again); the source is synced at once so what is
+// announced follows.
+app.patch('/api/sources/:id', async (req, res) => {
+  const body = req.body ?? {};
+  if (!Object.hasOwn(body, 'own_address')) return res.status(400).json({ error: 'Nothing to change: give own_address' });
+  const given = givenAddress(body.own_address);
+  if (given.error) return res.status(400).json({ error: given.error });
+  if (!db.prepare('UPDATE calendar_sources SET own_address_given = ? WHERE id = ?').run(given.value, req.params.id).changes) return res.status(404).json({ error: 'Not found' });
+  const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
+  const { changed: _, ...result } = await syncSource(source);
+  const schedule = replanNow('calendar.synced', { inputsChanged: true });
+  res.json({ source: db.prepare(`SELECT ${SOURCE_SHOWN} FROM calendar_sources WHERE id = ?`).get(req.params.id), sync: result, schedule });
 });
 app.post('/api/sources', async (req, res) => {
   const { name, type = 'ics', url, username = null, password = null, push_enabled = false } = req.body || {};
@@ -301,24 +516,24 @@ app.post('/api/sources', async (req, res) => {
   db.prepare(`INSERT INTO calendar_sources (id, name, type, url, username, password, push_enabled, created_at)
     VALUES (@id, @name, @type, @url, @username, @password, @push_enabled, @created_at)`).run(source);
   const fresh = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id);
-  const result = await syncSource(fresh);
-  rebuildSchedule();
+  const { changed: _, ...result } = await syncSource(fresh);
+  const schedule = replanNow('calendar.synced', { inputsChanged: true }); // pushed blocks reflect the busy time just imported
   const push = await pushToSource(fresh);
-  respondWithSchedule(res, { source: { ...source, password: undefined }, sync: result, push });
+  res.json({ source: { ...source, password: undefined }, sync: result, push, schedule });
 });
 app.post('/api/sources/:id/sync', async (req, res) => {
   const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
   if (!source) return res.status(404).json({ error: 'Not found' });
-  const result = await syncSource(source);
-  rebuildSchedule();
+  const { changed, ...result } = await syncSource(source);
+  const schedule = replanNow('calendar.synced', { inputsChanged: Boolean(changed) });
   const push = await pushToSource(source);
-  respondWithSchedule(res, { sync: result, push });
+  res.json({ sync: result, push, schedule });
 });
 app.delete('/api/sources/:id', async (req, res) => {
   await cleanupPushedBlocks(req.params.id).catch(() => {});
   db.prepare('DELETE FROM events WHERE source_id = ?').run(req.params.id);
   db.prepare('DELETE FROM calendar_sources WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  respondWithSchedule(res, {}, 'calendar.synced');
 });
 
 // ---------- Publish: secret ICS feed of Flow's schedule ----------
@@ -326,9 +541,9 @@ app.get('/api/feed-info', (req, res) => res.json({ token: getFeedToken() }));
 app.post('/api/feed-info/rotate', (req, res) => res.json({ token: rotateFeedToken() }));
 app.get('/api/feed/:token', (req, res) => {
   const token = req.params.token.replace(/\.ics$/, '');
-  if (token !== getFeedToken()) return res.status(404).send('Not found');
+  if (!safeEqual(token, getFeedToken())) return res.status(404).send('Not found');
   const blocks = db.prepare(`
-    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    SELECT b.start_ts, b.end_ts, b.task_id, b.seq, t.title FROM schedule_blocks b
     JOIN tasks t ON t.id = b.task_id ORDER BY b.start_ts`).all();
   const events = db.prepare('SELECT * FROM events WHERE source_id IS NULL ORDER BY start_ts').all();
   const lines = [
@@ -342,7 +557,7 @@ app.get('/api/feed/:token', (req, res) => {
   for (const b of blocks) {
     lines.push(
       'BEGIN:VEVENT',
-      `UID:flow-${b.task_id}-${b.start_ts}`,
+      `UID:${blockUid(b)}`, // the same entry when the block moves
       `DTSTAMP:${stamp}`,
       `DTSTART:${toIcsUtc(b.start_ts)}`,
       `DTEND:${toIcsUtc(b.end_ts)}`,
@@ -366,29 +581,34 @@ app.get('/api/feed/:token', (req, res) => {
 });
 
 // ---------- Notifications ----------
+// The old list, served from Flow's list of nudges (nudge-store.js) in its old shape: every line said,
+// messages among them; read and clear work as before (clearing deletes no nudge's key).
 app.get('/api/notifications', (req, res) => {
-  res.json(db.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100').all());
+  res.json(legacyList(db, Date.now()));
 });
 app.post('/api/notifications/read', (req, res) => {
-  db.prepare('UPDATE notifications SET read = 1').run();
+  markRead(db, Date.now());
   res.json({ ok: true });
 });
 app.delete('/api/notifications', (req, res) => {
-  db.prepare('DELETE FROM notifications').run();
+  clearList(db, Date.now());
   res.json({ ok: true });
 });
 
 // ---------- AI (Ollama) ----------
-app.post('/api/ai/task', async (req, res) => {
-  const text = req.body?.text?.trim();
-  if (!text) return res.status(400).json({ error: 'Text is required' });
-  try {
-    const draft = await parseTaskFromText(text);
-    res.json({ draft });
-  } catch (e) {
-    res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
-  }
+// Phase 9: what each prompt sends the model, what none ever holds, and whether its address is local.
+app.get('/api/ai/sent', (req, res) => {
+  const { ollamaBase: base, whisperBase: speech } = aiSettings();
+  res.json({
+    prompts: Object.entries(PROMPTS).map(([id, p]) => ({ id, said: p.said, holds: p.items })),
+    // speech_local (review M7): the speech-to-text address, judged as the model's is; null with none.
+    never: NEVER, address_local: base ? isLocalAddress(base) : null, speech_local: speech ? isLocalAddress(speech) : null,
+  });
 });
+
+// Review B3: no page calls this since 2026-12-03, but an app build from before then may. It answers a
+// plain refusal (the old page shows the error's words) and sends nothing to the model.
+app.post('/api/ai/task', (req, res) => res.status(410).json({ error: 'This version of Flow no longer drafts a task this way. Use the dialog, or update the app.', code: 'gone' }));
 // Conversational capture: { messages: [{ role: 'user' | 'assistant', content }] }, ending
 // with the user. Answers with a question, a task or event draft, or changes to an event.
 app.post('/api/ai/assist', async (req, res) => {
@@ -443,7 +663,8 @@ app.post('/api/ai/transcribe', express.raw({ type: () => true, limit: '30mb' }),
 
 // ---------- Buddies (federation with a friend's Flow instance) ----------
 app.get('/api/buddies', (req, res) => {
-  res.json(db.prepare('SELECT * FROM buddies ORDER BY created_at').all());
+  // The secret is shown once, when the buddy is added; it is never listed.
+  res.json(db.prepare('SELECT id, name, url, created_at FROM buddies ORDER BY created_at').all());
 });
 app.post('/api/buddies', (req, res) => {
   const { name, url, secret } = req.body || {};
@@ -491,79 +712,204 @@ app.post('/api/buddies/:id/propose', async (req, res) => {
   }
 });
 
+const NO_ROOM = new Error('no room');
 // Incoming: a buddy's instance asks us to find time. Authenticated by shared secret.
 app.post('/api/federation/propose', (req, res) => {
+  // Compared in constant time against each buddy (there are a handful), never looked up by value.
   const secret = req.headers['x-flow-secret'];
-  const buddy = secret && db.prepare('SELECT * FROM buddies WHERE secret = ?').get(secret);
+  const buddy = db.prepare('SELECT * FROM buddies').all().find((b) => safeEqual(secret, b.secret));
   if (!buddy) return res.status(401).json({ ok: false, error: 'Unknown buddy secret' });
+  res.locals.journaled = true;
+  const id = uid();
+  const fields = () => normalizeTask({
+    title: req.body?.title,
+    description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
+    priority: req.body?.priority,
+    duration_minutes: req.body?.duration_minutes,
+    deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
+    category: req.body?.category,
+  });
   try {
-    const t = normalizeTask({
-      title: req.body?.title,
-      description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
-      priority: req.body?.priority,
-      duration_minutes: req.body?.duration_minutes,
-      deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
-      category: req.body?.category,
-    });
-    const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
-    db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
-      VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
-
-    const schedule = rebuildSchedule();
-    const health = schedule.health[task.id];
-    if (health?.atRisk) {
-      db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
-      rebuildSchedule();
+    // One act of the buddy (autonomy.js buddy.create_task). Planned before anything is kept: a task
+    // that does not fit is rolled back with its line, and nothing moved.
+    refreshSeries(Date.now());
+    let task;
+    let acted;
+    try {
+      acted = actOn(db, {
+        actor: `buddy:${buddy.id}`, verb: 'buddy.task', policy: 'buddy.create_task', entity: { type: 'task', id },
+        summary: (t) => `${quoted(t.title)} added by ${buddy.name}`,
+      }, () => {
+        task = insertTask(db, fields(), { id, now: Date.now() });
+        if (computePlan(db, Date.now(), planDeps).health[task.id].atRisk) throw NO_ROOM;
+        return task;
+      }, journalClock);
+    } catch (e) {
+      if (e !== NO_ROOM) throw e;
       notify(`${buddy.name} tried to add “${task.title}” but it couldn't fit in your schedule${task.deadline_ts ? ' before the deadline' : ''}.`, 'error');
       return res.json({ ok: false, reason: 'no_room' });
+    }
+    // The task is kept from here on: whatever the replan does, it is answered as added.
+    let schedule;
+    try {
+      schedule = acted.link(replanNow('federation'));
+    } catch (e) {
+      console.warn('replan after federation failed:', e.name);
+      schedule = readPlan(db);
     }
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
-    // Not at risk means it was planned in full, so it has a first block.
-    notify(`${buddy.name} added “${task.title}” to your schedule, starting ${new Date(firstBlock.start_ts).toLocaleString()}.`, 'success');
-    res.json({ ok: true, scheduled_start: firstBlock.start_ts });
+    notify(`${buddy.name} added “${task.title}” to your schedule${firstBlock ? `, starting ${new Date(firstBlock.start_ts).toLocaleString()}` : ''}.`, 'success');
+    return res.json({ ok: true, scheduled_start: firstBlock?.start_ts ?? null });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }
 });
 
 // ---------- Settings & schedule ----------
-app.get('/api/settings', (req, res) => res.json(getSettings()));
-app.put('/api/settings', (req, res) => {
-  const current = getSettings();
-  const next = {
-    ...current,
-    ...(req.body || {}),
-    horizonDays: Math.min(60, Math.max(1, Number(req.body?.horizonDays ?? current.horizonDays))),
-    workHours: { ...current.workHours, ...(req.body?.workHours || {}) },
-    personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
-    ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
-    whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
-    autoTimeZone: req.body?.autoTimeZone !== undefined ? Boolean(req.body.autoTimeZone) : current.autoTimeZone,
+/**
+ * The settings as served: the hours are read from the usual week (availability_windows), where the
+ * planner reads them; a day without a window shows the times the settings row remembers.
+ */
+function servedSettings() {
+  const settings = getSettings();
+  return {
+    ...settings,
+    workHours: hoursFromWindows(db, 'work', settings.workHours),
+    personalHours: hoursFromWindows(db, 'personal', settings.personalHours),
   };
-  if (!isValidTimeZone(next.timeZone)) return res.status(400).json({ error: `Unknown time zone: ${next.timeZone}` });
-  saveSettings(next);
+}
+
+app.get('/api/settings', (req, res) => res.json(servedSettings()));
+app.put('/api/settings', (req, res) => {
+  // Checked whole before anything is saved: a refused request leaves no trace.
+  const checked = validateSettings(req.body, getSettings());
+  if (checked.fields) return res.status(400).json({ error: checked.error, code: 'invalid_request', fields: checked.fields });
+  const changes = checked.value;
+  const current = servedSettings();
+  const next = { ...current, ...changes };
+  // Hours merge per weekday, services per field.
+  for (const key of ['workHours', 'personalHours', 'ollama', 'whisper', 'capture']) next[key] = { ...current[key], ...changes[key] };
+  // Where Flow may reach you, per part and field; a switch is never on over nothing (Phase 7b).
+  next.notify = Object.fromEntries(Object.keys(current.notify).map((part) => [part, { ...current.notify[part], ...changes.notify?.[part] }]));
+  // A new origin for Home Assistant: the token entered for the old one is forgotten, and the switch goes off with it.
+  const moved = originOf(current.notify.homeAssistant.url) !== null && originOf(next.notify.homeAssistant.url) !== originOf(current.notify.homeAssistant.url);
+  if (changes.notify) {
+    // The switch asked for over the new address is refused: there is no token for it.
+    const asked = { ...next.notify, homeAssistant: { ...next.notify.homeAssistant, enabled: moved ? changes.notify.homeAssistant?.enabled === true : next.notify.homeAssistant.enabled } };
+    const notReady = notifyNotReady(asked, channelToken(db) !== null && !moved);
+    if (notReady) return res.status(400).json({ error: 'Invalid setting: notify', code: 'invalid_request', fields: notReady });
+  }
+  if (moved) next.notify.homeAssistant.enabled = false;
+  // The hours sent go to the usual week too, in one transaction with the rest: a body without hours
+  // touches no window, and hours sent unchanged write nothing (an older Settings page saving its
+  // model name sends them all).
+  // Hours that change a day release kept positions from that day, as every route that changes hours
+  // does (scheduler.js changeDays).
+  const now = Date.now();
+  const wrote = { get: () => ({ n: dataChanges(db) }) };
+  const before = wrote.get().n;
+  const { releasedFrom } = changedDay(db, now, planDeps, () => db.transaction(() => {
+    // Only what was sent is saved: settings sent unchanged, or none, write nothing.
+    saveSettings(Object.fromEntries(Object.keys(changes).map((key) => [key, next[key]])));
+    if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
+    if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
+    // A new address or service: a new origin forgets the token; any change is worth trying again after a refusal.
+    if (changes.notify) addressChanged(db, now, current.notify.homeAssistant, next.notify.homeAssistant);
+  })());
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.
     applyTimeZone(next.timeZone);
     regenerateSeries(Date.now());
   }
-  respondWithSchedule(res, { settings: next });
+  // Nothing written (settings sent unchanged, or none): nothing to plan.
+  if (wrote.get().n === before) return res.json({ settings: servedSettings(), schedule: readPlan(db) });
+  respondWithSchedule(res, { settings: servedSettings() }, 'settings.changed', releasedFrom ? { releaseDay: releasedFrom } : {});
 });
 
-app.get('/api/schedule', (req, res) => res.json(rebuildSchedule()));
+// Errors no route answered (a body that is not valid JSON, or something unexpected): answered
+// without repeating the request and logged by kind only, since body-parser's messages quote the
+// body, which can hold a password.
+app.use('/api', (err, req, res, _next) => {
+  console.warn('request failed:', err.name);
+  const status = err.status ?? 500;
+  const readable = status < 500;
+  res.status(status).json({ error: readable ? 'The request could not be read' : 'Something went wrong', code: readable ? 'invalid_request' : 'internal' });
+});
 
 // ---------- Static frontend ----------
 const webDist = path.resolve(__dirname, '../../web/dist');
 app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
+// An error outside /api (the page could not be served): one plain sentence, logged by kind only,
+// as below /api; Express's own handler would print the stack, which can quote the request.
+app.use((err, req, res, _next) => {
+  console.warn('request failed:', err.name);
+  res.status(500).type('text/plain').send('Something went wrong. Reload the page.');
+});
 
 seedIfEmpty();
-applyTimeZone(getSettings().timeZone);
-startSyncLoop(() => rebuildSchedule());
+// A plan exists before the first request, and blocks left by an older version are adopted (their
+// ids kept where still valid). If it fails, the stored plan is served, kv plan_dirty records it,
+// and the next replan tries again.
+try {
+  replanNow('startup');
+} catch (e) {
+  console.warn('startup replan failed:', e.name);
+}
+// The tick: calendars sync every 15 minutes (and at once), and the plan follows the clock with no
+// client connected. A pass with nothing due only reads.
+const { tickMs, syncEveryMs } = tickOptions(process.env);
+/**
+ * The day's job: once per owner's day, the day's copy (backup.js), then what is kept is kept within
+ * its bounds (retention.js). If the copy could not be written the deletes still run: they remove only
+ * Flow's by-products past their bounds, as before any daily copy existed, and a full disk must not
+ * also stop the journal from shrinking. A day already done: one kv read.
+ */
+async function dailyIfDue(now) {
+  const day = dayOf(now, profileValues(db).rollover);
+  const done = getKv(db, 'daily_day');
+  // Only the day already done is skipped: after a start with the clock far ahead, the right day runs
+  // again. The copy dated ahead keeps one of the seven slots until its date (backup.js).
+  if (done === day) return;
+  await backupIfDue(db, now, { dir: path.join(path.dirname(db.name), 'backups'), day, tell: (sentence) => notify(sentence, 'warning') });
+  try {
+    keepWithinBounds(db, now);
+  } catch (e) {
+    // The deletes are tried again the next day; the day is still marked done, so the copy is not
+    // attempted again every tick.
+    console.warn('daily deletes failed:', e.name);
+  }
+  uncounted(db, () => setKv(db, 'daily_day', day));
+}
+startTick([
+  {
+    name: 'calendar',
+    run: every(syncEveryMs, async () => {
+      if (await syncAllSources((changed) => replanNow('calendar.synced', { inputsChanged: changed }))) events.emit('calendar.synced');
+    }),
+  },
+  // A session at its until goes on or ends, and a long pause gives its time back, before the plan follows the clock.
+  { name: 'focus', run: (now) => { db.transaction(() => advanceSessions(db, now, planDeps))(); } },
+  { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
+  // Phase 11: what is learned, worked out once per owner's day at its first tick (from work finished
+  // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
+  { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
+  // Once per owner's day, at its first tick (a kv key, read as the learning job reads its day): the
+  // day's copy, then what is kept is kept within its bounds.
+  { name: 'daily', run: (now) => dailyIfDue(now) },
+  // Phase 12b: readings a week past their expiry are deleted. It judges nothing and plans nothing.
+  { name: 'signals', run: every(60 * 60 * 1000, (now) => { pruneSignals(db, now); }) },
+  // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.
+  {
+    name: 'nudges',
+    run: async (now) => {
+      tickNudges(db, now, planDeps);
+      await deliver(db, now, { ...planDeps, fetch, notify, log: console.warn });
+    },
+  },
+], { intervalMs: tickMs });
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {
   // PORT=0 picks a free port; report the real one (the integration tests read this line).

@@ -1,0 +1,29 @@
+{
+  "files": {
+    "server/test/support/clock.js": {
+      "uses": 1,
+      "why": "pin",
+      "note": "the pin itself: runningFrom reads the shared timer (performance.timeOrigin plus performance.now) only to run a pinned clock on at the real pace from the pinned instant"
+    },
+    "server/test/support/pinned-clock.mjs": {
+      "uses": 1,
+      "why": "pin",
+      "note": "the pin itself, loaded into a server process: the same shared timer, read only to run the pinned clock on from FLOW_TEST_NOW"
+    },
+    "server/test/unit/pinned-clock.test.js": {
+      "uses": 5,
+      "why": "pin",
+      "note": "the test of the pin itself: the uses are the code it runs in a pinned child process"
+    },
+    "server/test/unit/tick.test.js": {
+      "uses": 1,
+      "why": "window",
+      "note": "brackets the default clock of startTick, which is the real one; asserts only that the pass read a time at or after the bracket"
+    },
+    "web/test/": {
+      "uses": 0,
+      "why": "pin",
+      "note": "pinned in setup: web/test/setup.js fakes Date at test/clock.js NOW (a Monday 9:00) before every test; a file that needs another moment sets its own"
+    }
+  }
+}

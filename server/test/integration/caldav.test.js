@@ -3,6 +3,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, startRadicale } from './helpers.js';
 import { buildVEvent } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let radicale;
@@ -41,7 +44,7 @@ before(async () => {
   assert.ok([201, 405].includes(mk.status), `MKCOL → ${mk.status} ${mk.text}`);
 
   // Someone else's meeting already in the calendar, tomorrow 10:00 UTC.
-  const start = new Date();
+  const start = new Date(clock());
   start.setUTCDate(start.getUTCDate() + 1);
   start.setUTCHours(10, 0, 0, 0);
   const put = await fetch(`${calUrl}team-sync.ics`, {
@@ -51,7 +54,8 @@ before(async () => {
   });
   assert.ok(put.ok, `PUT → ${put.status}`);
 
-  server = await startServer();
+  clock = runningFrom(MONDAY_9);
+  server = await startServer(pinnedClock(MONDAY_9));
   await clearSeed(server);
 });
 after(async () => {
@@ -82,6 +86,22 @@ test('two-way CalDAV: imports remote events and pushes Flow blocks back', async 
   assert.deepEqual(again.data.sync, { ok: true, imported: 1 });
   const { data: events } = await server.api('/events');
   assert.deepEqual(events.map((e) => e.title), ['Team sync']);
+});
+
+test('a block that moves keeps its remote entry', async (t) => {
+  if (!radicale) return t.skip('Radicale not available');
+  const { data: [source] } = await server.api('/sources');
+  const { data: [task] } = await server.api('/tasks');
+  await server.api(`/sources/${source.id}/sync`, { method: 'POST' });
+  const before = (await remoteUids()).sort();
+  const [block] = (await server.api('/schedule')).data.blocks.filter((b) => b.task_id === task.id);
+  // A meeting of Flow's own on top of the block moves it.
+  const { data: event } = await server.api('/events', { method: 'POST', body: { title: 'In the way', start_ts: block.start_ts, end_ts: block.end_ts } });
+  const moved = event.schedule.blocks.find((b) => b.id === block.id);
+  assert.notEqual(moved.start_ts, block.start_ts);
+  await server.api(`/sources/${source.id}/sync`, { method: 'POST' });
+  assert.deepEqual((await remoteUids()).sort(), before, 'the same entries, none added or removed');
+  await server.api(`/events/${event.event.id}`, { method: 'DELETE' });
 });
 
 test('completing a task removes its pushed block remotely', async (t) => {

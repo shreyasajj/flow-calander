@@ -4,8 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
 import { startFake } from '../support/fakes.js';
 import { startServer } from '../support/server.js';
+import { legacySchema } from '../support/legacy-schema.js';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' };
@@ -22,6 +30,7 @@ async function fixture(t, extra = {}, serverOptions = {}) {
   } });
   provider.on('GET /jwks', { json: { keys: [jwk] } });
   const server = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: provider.url, OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'http://127.0.0.1/api/auth/oidc/callback', ...extra,
   }, serverOptions);
@@ -39,7 +48,7 @@ async function fixture(t, extra = {}, serverOptions = {}) {
       assert.equal(body.get('grant_type'), 'authorization_code');
       assert.equal(body.get('redirect_uri'), flow.url.searchParams.get('redirect_uri'));
       assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), flow.url.searchParams.get('code_challenge'));
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(clock() / 1000);
       const payload = { iss: provider.url, aud: 'flow', sub: 'alice', iat: now, exp: now + 300, nonce: flow.url.searchParams.get('nonce'), ...claims };
       const content = `${encode({ alg: 'RS256', kid: 'test', ...options.header })}.${encode(payload)}`;
       const signature = sign('RSA-SHA256', Buffer.from(content), privateKey).toString('base64url');
@@ -115,6 +124,7 @@ test('password clients still work when OIDC is enabled; secure cookies and recov
 
 test('HTTPS provider outages fail closed', async (t) => {
   const server = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: 'https://127.0.0.1:9', OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'https://flow.example.com/api/auth/oidc/callback',
   });
@@ -202,6 +212,7 @@ test('sign-ins survive a restart, and so does calendar data', async (t) => {
   const { data: { token } } = await server.api('/auth/oidc/token', { method: 'POST', body: { code, verifier } });
   await server.stop();
   const restarted = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: provider.url, OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'http://127.0.0.1/api/auth/oidc/callback', APP_PASSWORD: 'recovery',
   }, { dataDir });
@@ -296,4 +307,119 @@ test('native app sign-in: one-time code bound to the app verifier yields a beare
 
   const browser = await finish(await begin());
   assert.equal(browser.headers.get('location'), '/', 'browser sign-in is unchanged');
+});
+
+/** The app's Authelia sign-in, start to finish. → the app session token */
+async function appSignIn(server, begin, finish) {
+  const verifier = 'v'.repeat(43);
+  const res = await fetch(`${server.url}/api/auth/oidc/login?app_challenge=${createHash('sha256').update(verifier).digest('base64url')}`, { redirect: 'manual' });
+  const code = (await (await finish({ url: new URL(res.headers.get('location')), binding: cookie(res) })).text()).match(/code=([\w-]+)/)[1];
+  return (await server.api('/auth/oidc/token', { method: 'POST', body: { code, verifier }, auth: false })).data.token;
+}
+
+test('an app sign-in from before the upgrade still works after it', async (t) => {
+  const token = 'an-app-session-token-issued-before-the-upgrade';
+  const hash = createHash('sha256').update(token).digest('hex');
+  // A server from before migrations, and one from the last release (schema 2): both kept Authelia
+  // sessions in oidc_sessions.
+  const builders = { legacy: (db) => legacySchema(db), release: (db) => migrate(db, MIGRATIONS.slice(0, 2)) };
+  for (const [name, build] of Object.entries(builders)) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-oidc-upgrade-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const old = new Database(path.join(dataDir, 'flow.db'));
+    build(old);
+    old.exec('CREATE TABLE oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
+    old.prepare("INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, 'app', ?)").run(hash, clock() + 86_400_000);
+    old.close();
+    const { server } = await fixture(t, {}, { dataDir });
+    const headers = { 'x-auth-token': token };
+    assert.equal((await server.api('/tasks', { headers })).status, 200, name);
+    assert.equal((await server.api('/auth', { headers })).data.authenticated, true, name);
+    await server.stop();
+  }
+});
+
+test('a password session and Authelia sessions sign out independently', async (t) => {
+  const { server, begin, finish } = await fixture(t, { APP_PASSWORD: 'pw' });
+  const password = (await server.api('/auth/login', { method: 'POST', body: { password: 'pw' }, auth: false })).data.token;
+  const app = await appSignIn(server, begin, finish);
+  const browser = cookie(await finish(await begin()));
+  const as = (token, p = '/tasks', options = {}) => server.api(p, { auth: false, ...options, headers: { 'x-auth-token': token, Origin: 'https://localhost', ...options.headers } });
+  assert.equal((await as(password)).status, 200);
+  assert.equal((await as(app)).status, 200);
+  assert.deepEqual((await as(password, '/auth')).data, { required: true, oidc: true, password: true, authenticated: true });
+
+  assert.equal((await as(password, '/auth/logout', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await as(password)).status, 401);
+  assert.equal((await as(app)).status, 200, 'the app session is untouched');
+  assert.equal((await server.api('/tasks', { auth: false, headers: { Cookie: browser } })).status, 200, 'the browser session is untouched');
+
+  assert.equal((await as(app, '/auth/logout', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await as(app)).status, 401);
+  assert.equal((await server.api('/tasks')).status, 200, "the harness's own password session is untouched");
+  assert.equal((await server.api('/tasks', { auth: false, headers: { Cookie: browser } })).status, 200);
+});
+
+test('signing out ends every session the request presents', async (t) => {
+  const { server, begin, finish } = await fixture(t, { APP_PASSWORD: 'pw' });
+  const signIn = async () => (await server.api('/auth/login', { method: 'POST', body: { password: 'pw' }, auth: false })).data.token;
+  const browserOnly = (browser) => server.api('/tasks', { auth: false, headers: { Cookie: browser } });
+  const headerOnly = (token) => server.api('/tasks', { auth: false, headers: { 'x-auth-token': token } });
+  const logout = (headers) => server.api('/auth/logout', { method: 'POST', body: {}, auth: false, headers });
+
+  // A password session and the browser cookie, sent together (same origin): both end.
+  let password = await signIn();
+  let browser = cookie(await finish(await begin()));
+  const out = await logout({ 'x-auth-token': password, Cookie: browser });
+  assert.equal(out.status, 200);
+  assert.match(out.headers.get('set-cookie') ?? '', /flow_session=;/, 'the cookie is cleared');
+  assert.equal((await headerOnly(password)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 401, 'a reload does not sign the browser back in');
+
+  // An app session and the browser cookie: both end.
+  const app = await appSignIn(server, begin, finish);
+  browser = cookie(await finish(await begin()));
+  assert.equal((await logout({ 'x-auth-token': app, Cookie: browser })).status, 200);
+  assert.equal((await headerOnly(app)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 401);
+
+  // From another origin the header session still ends; the cookie is only ended from Flow's own.
+  password = await signIn();
+  browser = cookie(await finish(await begin()));
+  assert.equal((await logout({ 'x-auth-token': password, Cookie: browser, Origin: 'https://evil.example' })).status, 200);
+  assert.equal((await headerOnly(password)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 200);
+  assert.equal((await logout({ Cookie: browser, Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await browserOnly(browser)).status, 200);
+});
+
+test('an older app build can still sign in', async (t) => {
+  const { server } = await fixture(t, { APP_PASSWORD: 'pw' });
+  // Exactly what the UI before session tokens sends: the password, then the returned token.
+  const login = await fetch(`${server.url}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://localhost' }, body: JSON.stringify({ password: 'pw' }),
+  });
+  assert.equal(login.status, 200);
+  const { token } = await login.json();
+  const tasks = await fetch(`${server.url}/api/tasks`, { headers: { 'x-auth-token': token, Origin: 'https://localhost' } });
+  assert.equal(tasks.status, 200);
+  assert.ok(Array.isArray(await tasks.json()));
+  const created = await fetch(`${server.url}/api/tasks`, {
+    method: 'POST', headers: { 'x-auth-token': token, Origin: 'https://localhost', 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'From an old build' }),
+  });
+  assert.equal(created.status, 200);
+});
+
+test('with Authelia only, a signed-in browser can create a token and the token works without a cookie', async (t) => {
+  const { server, begin, finish } = await fixture(t);
+  const headers = { Cookie: cookie(await finish(await begin())) };
+  const created = await server.api('/tokens', { method: 'POST', body: { name: 'Home Assistant', scopes: ['say'] }, headers: { ...headers, Origin: 'http://127.0.0.1' } });
+  assert.equal(created.status, 200);
+  const bearer = { Authorization: `Bearer ${created.data.token}` };
+  assert.equal((await server.api('/capture', { method: 'POST', body: { text: 'from home assistant' }, headers: bearer })).status, 201);
+  assert.equal((await server.api('/settings', { headers: bearer })).status, 403);
+  assert.equal((await server.api('/settings', { headers: { ...bearer, ...headers } })).status, 403, 'a cookie does not widen a token');
+  const crossOrigin = await server.api('/tokens', { method: 'POST', body: { name: 'Evil', scopes: ['say'] }, headers: { ...headers, Origin: 'https://evil.example' } });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await server.api('/tokens', { headers })).data.length, 1);
 });

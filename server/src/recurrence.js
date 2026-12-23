@@ -33,6 +33,52 @@ export function atMinute(key, minute) {
   return new Date(y, m - 1, d, 0, minute).getTime();
 }
 
+// ---------- the clock of a named zone (a series that keeps its zone; docs/API.md §4.4) ----------
+
+const clocks = new Map();
+/** The wall clock of `zone` at `ts`: { y, m, d, h, min, s }. One formatter per zone, kept. */
+function wall(ts, zone) {
+  if (!clocks.has(zone)) {
+    clocks.set(zone, new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+    }));
+  }
+  const parts = Object.fromEntries(clocks.get(zone).formatToParts(ts).map((p) => [p.type, Number(p.value)]));
+  return { y: parts.year, m: parts.month, d: parts.day, h: parts.hour, min: parts.minute, s: parts.second };
+}
+/** The wall time of `zone` at `ts` written as if it were UTC, to the second. */
+function wallAsUtc(ts, zone) {
+  const w = wall(ts, zone);
+  return Date.UTC(w.y, w.m - 1, w.d, w.h, w.min, w.s);
+}
+/** How far the clock of `zone` is ahead of UTC at `ts`, in ms. */
+const offsetAt = (ts, zone) => wallAsUtc(ts, zone) - Math.floor(ts / 1000) * 1000;
+
+/** The calendar day of `ts` in `zone`, as 'YYYY-MM-DD'. */
+export function dayKeyIn(ts, zone) {
+  const w = wall(ts, zone);
+  return `${w.y}-${pad(w.m)}-${pad(w.d)}`;
+}
+
+/** Minutes after midnight of `ts` on the clock of `zone`. */
+export function minuteOfDayIn(ts, zone) {
+  const w = wall(ts, zone);
+  return w.h * 60 + w.min;
+}
+
+/**
+ * The instant at which the clock of `zone` shows `minute` minutes after midnight on day `key`. A
+ * time the clock shows twice is the first of the two; a time it skips is taken after the gap (both
+ * as `Date` does for the local zone). The two candidates use the zone's offset a day before and a
+ * day after: at most one clock change lies between them.
+ */
+export function atMinuteIn(key, minute, zone) {
+  const [y, m, d] = key.split('-').map(Number);
+  const wanted = Date.UTC(y, m - 1, d, 0, minute);
+  const [early, late] = [wanted - offsetAt(wanted - 24 * 60 * MIN, zone), wanted - offsetAt(wanted + 24 * 60 * MIN, zone)].sort((a, b) => a - b);
+  return wallAsUtc(early, zone) === wanted ? early : late;
+}
+
 function addDay(key, n = 1) {
   const [y, m, d] = key.split('-').map(Number);
   return dayKey(new Date(y, m - 1, d + n).getTime());

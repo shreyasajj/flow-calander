@@ -1,6 +1,8 @@
 import { db, uid } from './db.js';
 import { parseICS, toIcsUtc, icsEscape, buildVEvent } from './ics.js';
 import { trimTrailingSlashes } from './url.js';
+import { ownAddressOf } from './attendance.js';
+import { applySync } from './sync-apply.js';
 
 export { toIcsUtc, icsEscape, buildVEvent };
 
@@ -72,23 +74,13 @@ export async function syncSource(source) {
       .flatMap((t) => parseICS(t, windowStart, windowEnd))
       // Never re-import blocks Flow itself pushed or published (feedback loop).
       .filter((o) => !o.uid.startsWith('flow-'));
+    // Whose calendar this is (attendance.js): from the account, the link or the feed's own name; null
+    // when it cannot be known, and then nothing from it is treated as declined (D32).
+    const own = ownAddressOf(source, { calname: occurrences.find((o) => o.calname)?.calname ?? null });
 
-    const apply = db.transaction(() => {
-      db.prepare('DELETE FROM events WHERE source_id = ?').run(source.id);
-      const insert = db.prepare(`INSERT INTO events
-        (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      const seen = new Set();
-      for (const o of occurrences) {
-        if (seen.has(o.uid)) continue;
-        seen.add(o.uid);
-        insert.run(uid(), o.title, o.start, o.end, '#636e72', o.allDay ? 1 : 0, source.id, o.uid, Date.now());
-      }
-      db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL WHERE id = ?')
-        .run(Date.now(), source.id);
-    });
-    apply();
-    return { ok: true, imported: occurrences.length };
+    // The writing half (sync-apply.js): the source's events replaced in one transaction, outside any act.
+    const changed = applySync(db, Date.now(), { makeId: uid }, source, occurrences, own);
+    return { ok: true, imported: occurrences.length, changed };
   } catch (e) {
     db.prepare('UPDATE calendar_sources SET last_error = ? WHERE id = ?').run(e.message, source.id);
     return { ok: false, error: e.message };
@@ -97,13 +89,21 @@ export async function syncSource(source) {
 
 // ---------- Two-way: push Flow's scheduled blocks to a CalDAV calendar ----------
 
+/**
+ * The calendar entry of a planned block: `flow-<taskId>-<seq>`, which a block keeps while it lives,
+ * so a block that moves is one PUT to the same address. (Before P3 the start time was in the UID;
+ * the first push after the upgrade deletes those entries as no longer wanted and puts the new
+ * ones. A delete that fails leaves its row here, so the next sync tries it again.)
+ */
+export const blockUid = (b) => `flow-${b.task_id}-${b.seq}`;
+
 function desiredBlockEvents() {
   const blocks = db.prepare(`
-    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    SELECT b.start_ts, b.end_ts, b.task_id, b.seq, t.title FROM schedule_blocks b
     JOIN tasks t ON t.id = b.task_id`).all();
   const map = new Map();
   for (const b of blocks) {
-    const uid = `flow-${b.task_id}-${b.start_ts}`;
+    const uid = blockUid(b);
     map.set(uid, { uid, start_ts: b.start_ts, end_ts: b.end_ts, title: b.title });
   }
   return map;
@@ -160,19 +160,18 @@ export async function cleanupPushedBlocks(sourceId) {
   db.prepare('DELETE FROM pushed_blocks WHERE source_id = ?').run(sourceId);
 }
 
+/**
+ * Sync every source, replan once if there is one (`rebuild(changed)`: whether any source's events
+ * changed), then push. Run by the server tick. → the number of sources
+ */
 export async function syncAllSources(rebuild) {
   const sources = db.prepare('SELECT * FROM calendar_sources').all();
-  for (const s of sources) await syncSource(s);
+  let changed = false;
+  for (const s of sources) changed = Boolean((await syncSource(s)).changed) || changed;
   // Rebuild first so the pushed blocks reflect the freshly imported busy time.
-  if (sources.length > 0) rebuild?.();
+  if (sources.length > 0) rebuild?.(changed);
   for (const s of sources) {
     if (s.push_enabled) await pushToSource(s);
   }
   return sources.length;
-}
-
-export function startSyncLoop(rebuild) {
-  const run = () => syncAllSources(rebuild);
-  run().catch(() => {});
-  setInterval(() => run().catch(() => {}), 15 * 60 * 1000);
 }

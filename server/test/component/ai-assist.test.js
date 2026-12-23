@@ -5,7 +5,12 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
+import { startFakeModel } from '../support/fake-model.js';
 import { toIcsUtc } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
@@ -13,7 +18,7 @@ let server;
 let ollama;
 let cal;
 
-const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const today = () => { const d = new Date(clock()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
 const at = (days, h) => today() + days * DAY + h * H;
 const local = (ts) => new Date(ts).toISOString().slice(0, 16); // server runs in UTC
 const key = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -43,7 +48,7 @@ const del = (p) => server.api(p, { method: 'DELETE' });
 
 before(async () => {
   [ollama, cal] = await Promise.all([startFake(), startFake()]);
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
@@ -76,7 +81,7 @@ describe('the conversation', () => {
       { role: 'assistant', content: 'Which week?' },
       { role: 'user', content: 'next week' },
     ]);
-    assert.match(prompt(), new RegExp(`Current local date and time: ${key(Date.now())}`));
+    assert.match(prompt(), new RegExp(`Current local date and time: ${key(clock())}`));
     assert.match(prompt(), /Existing projects \(also called sprints\): \(none\)/);
     assert.match(prompt(), /Calendar events \(ref: details\):\n\(none\)/);
     assert.match(prompt(), /planned for tasks, next 7 days:\n\(none\)/);
@@ -128,10 +133,19 @@ describe('creating', () => {
     assert.deepEqual(data, {
       type: 'task',
       draft: { title: 'Write deck', description: '', priority: 'high', duration_minutes: 120, min_chunk_minutes: 60, deadline_ts: at(3, 17), project_id: project.id, category: 'work' },
-      spoken: 'I\'ll add the task “Write deck”. Check it and save.',
+      spoken: `I'll add the task “Write deck” in “Launch”, due on ${new Date(at(3, 17)).toLocaleDateString('en-US', { weekday: 'long' })} at 5 PM. Check it and save.`,
     });
     assert.match(prompt(), /Existing projects \(also called sprints\): Launch/);
     await del(`/projects/${project.id}`);
+  });
+
+  test('a new project named in conversation is proposed, not created', async () => {
+    answer({ action: 'create_task', title: 'Plan offsite', project: 'Offsite 2031' });
+    const { data } = await say('plan the offsite for the new Offsite 2031 project');
+    assert.equal(data.type, 'task');
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, 'Offsite 2031');
+    assert.equal((await server.api('/projects')).data.some((p) => p.name === 'Offsite 2031'), false);
   });
 
   test('a one-off event', async () => {
@@ -139,7 +153,7 @@ describe('creating', () => {
     assert.deepEqual((await say('lunch with sam tomorrow at noon')).data, {
       type: 'event',
       draft: { title: 'Lunch with Sam', start_ts: at(1, 12), end_ts: at(1, 13) + H / 2, repeat: null, fixed: false },
-      spoken: 'I\'ll add “Lunch with Sam”. Check it and save.',
+      spoken: 'I\'ll add “Lunch with Sam” tomorrow at 12 PM. Check it and save.',
     });
   });
 
@@ -254,11 +268,15 @@ describe('updating events', () => {
 });
 
 describe('speaking the reply', () => {
-  test('the model\'s own words are what gets read out', async () => {
-    answer({ action: 'create_task', title: 'Call mom', spoken: ' I\'ll add calling your mom. ' });
-    assert.equal((await say('call mom')).data.spoken, 'I\'ll add calling your mom.');
-    answer({ action: 'create_event', title: 'Gym', start: local(at(1, 7)), spoken: 'Gym tomorrow at 7.' });
-    assert.equal((await say('gym tomorrow 7')).data.spoken, 'Gym tomorrow at 7.');
+  test('review B2: what is read out is made by the server from the draft, never the model\'s own sentence', async () => {
+    answer({ action: 'create_task', title: 'Call mom', spoken: ' I\'ll add calling your mom, done and saved. ' });
+    assert.equal((await say('call mom')).data.spoken, 'I\'ll add the task “Call mom”. Check it and save.');
+    answer({ action: 'create_task', title: 'Plan offsite', project: 'Offsite 2031', spoken: 'Saved.' });
+    assert.equal((await say('plan the offsite')).data.spoken, 'I\'ll add the task “Plan offsite” in a new project “Offsite 2031”. Check it and save.');
+    answer({ action: 'create_event', title: 'Gym', start: local(at(1, 7)), spoken: 'Gym is booked every day forever.' });
+    assert.equal((await say('gym tomorrow 7')).data.spoken, 'I\'ll add “Gym” tomorrow at 7 AM. Check it and save.');
+    answer({ action: 'create_event', title: 'Standup', start: local(at(1, 9)), repeat: 'daily', spoken: 'x' });
+    assert.equal((await say('standup daily')).data.spoken, 'I\'ll add “Standup” tomorrow at 9 AM, repeating. Check it and save.');
     answer({ action: 'ask', question: 'Which day?', spoken: 'ignored for questions' });
     assert.equal((await say('lunch')).data.spoken, 'Which day?');
   });
@@ -267,8 +285,8 @@ describe('speaking the reply', () => {
     await post('/events', { title: 'Dentist', start_ts: at(2, 10), end_ts: at(2, 11) });
     answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged' });
     assert.equal((await say('move the dentist')).data.spoken, 'I\'ll change “Dentist”. Check it and save.');
-    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged', spoken: 'Moving the dentist to Thursday.' });
-    assert.equal((await say('move the dentist')).data.spoken, 'Moving the dentist to Thursday.');
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged', spoken: 'Deleted the dentist.' });
+    assert.equal((await say('move the dentist')).data.spoken, 'I\'ll change “Dentist”. Check it and save.', 'review B2: not the model\'s sentence');
   });
 
   test('questions about the plan get a spoken answer from the planned work and events', async () => {
@@ -276,7 +294,8 @@ describe('speaking the reply', () => {
     const { data: chore } = await post('/tasks', { title: 'Water plants', priority: 'low', duration_minutes: 30 });
     answer({ action: 'answer', spoken: ' Tax return this morning, then water the plants. ' });
     const { data } = await say('what\'s my plan?');
-    assert.deepEqual(data, { type: 'answer', answer: 'Tax return this morning, then water the plants.', spoken: 'Tax return this morning, then water the plants.' });
+    // Review B2: the model's answer is said as its reading, not checked by Flow.
+    assert.deepEqual(data, { type: 'answer', answer: 'Tax return this morning, then water the plants.', from: 'model', spoken: 'The model\'s reading, not checked: Tax return this morning, then water the plants.' });
     assert.match(prompt(), new RegExp(`\\w{3} \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}–\\d{2}:\\d{2} Tax return \\(high priority, due \\w{3} ${key(at(5, 0))} 17:00\\)`));
     assert.match(prompt(), /\d{2}:\d{2} Water plants \(low priority\)\n/);
     answer({ action: 'answer', spoken: '' });
@@ -301,5 +320,49 @@ describe('speaking the reply', () => {
     messages[3].kind = undefined;
     delete messages[5].kind;
     assert.equal((await post('/ai/assist', { messages })).status, 422, 'anything else counts as a question');
+  });
+});
+
+describe('a model that fails (Phase 9 E4, against the fake at the HTTP boundary)', () => {
+  test('a model that never answers: 502 after the timeout, and the page\'s fallback keeps the words', async () => {
+    const model = await startFakeModel();
+    const patient = await startServer({ ...pinnedClock(clock), ASSIST_LLM_TIMEOUT_MS: '300' });
+    try {
+      await patient.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'test-model' } } });
+      const release = model.hold();
+      const started = clock();
+      const { status, data } = await patient.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: 'book the dentist on friday' }] } });
+      assert.equal(status, 502);
+      assert.match(data.error, /^Could not reach the AI model/);
+      assert.ok(clock() - started < 10000);
+      await release.arrived;
+      release();
+      // What the dialog does then (Voice.jsx): the words go to the inbox as they were said.
+      const kept = await patient.api('/capture', { method: 'POST', body: { text: 'book the dentist on friday', source: 'assist_fallback', wait_ms: 0 } });
+      assert.equal(kept.status, 201);
+      assert.equal((await patient.api(`/captures/${kept.data.capture.id}`)).data.text, 'book the dentist on friday');
+    } finally {
+      await patient.stop();
+      await model.close();
+    }
+  });
+
+  test('a reply of 5 MB, a 500, a body that is not JSON: each a 502, and the server reads no more than the cap', async () => {
+    const model = await startFakeModel();
+    try {
+      await server.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'test-model' } } });
+      for (const fail of [() => model.huge(5 * 1024 * 1024), () => model.status(500), () => model.malformed('body'), () => model.malformed('empty')]) {
+        fail();
+        const { status } = await say('book the dentist');
+        assert.equal(status, 502);
+      }
+      // Far more than the sockets of any system hold, so what was written shows where the reading stopped.
+      model.huge(64 * 1024 * 1024);
+      await say('book the dentist');
+      assert.ok(model.streamed < 32 * 1024 * 1024, `${model.streamed} of 64 MB written`);
+    } finally {
+      await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
+      await model.close();
+    }
   });
 });

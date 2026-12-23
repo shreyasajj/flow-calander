@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { startServer, clearSeed, freePort, overlaps } from './helpers.js';
 import { toIcsUtc } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let server;
@@ -13,7 +16,7 @@ let calendarText = '';
 
 // Next weekday at 09:00 UTC (the server runs with TZ=UTC, default work hours 09–17).
 function nextWeekdayAt9() {
-  const d = new Date();
+  const d = new Date(clock());
   d.setUTCHours(9, 0, 0, 0);
   do d.setUTCDate(d.getUTCDate() + 1); while ([0, 6].includes(d.getUTCDay()));
   return d.getTime();
@@ -31,7 +34,8 @@ before(async () => {
   });
   await new Promise((r) => feed.listen(port, '127.0.0.1', r));
   feedUrl = `http://127.0.0.1:${port}`;
-  server = await startServer();
+  clock = runningFrom(MONDAY_9);
+  server = await startServer(pinnedClock(MONDAY_9));
   await clearSeed(server);
 });
 after(async () => {

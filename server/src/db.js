@@ -3,121 +3,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { dataDir, isValidTimeZone } from './config.js';
+import { upgrade } from './migrations/index.js';
+import { closeOpenActs } from './journal.js';
+import { addMessage } from './nudge-store.js';
+import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, DEFAULT_NOTIFY, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new Database(path.join(DATA_DIR, 'flow.db'));
 db.pragma('journal_mode = WAL');
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  color TEXT NOT NULL DEFAULT '#6c5ce7',
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tasks (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
-  priority TEXT NOT NULL DEFAULT 'medium',
-  duration_minutes INTEGER NOT NULL DEFAULT 30,
-  min_chunk_minutes INTEGER NOT NULL DEFAULT 30,
-  deadline_ts INTEGER,
-  status TEXT NOT NULL DEFAULT 'todo',
-  completed_at INTEGER,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS events (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  start_ts INTEGER NOT NULL,
-  end_ts INTEGER NOT NULL,
-  color TEXT NOT NULL DEFAULT '#0984e3',
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS schedule_blocks (
-  id TEXT PRIMARY KEY,
-  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  start_ts INTEGER NOT NULL,
-  end_ts INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS calendar_sources (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  type TEXT NOT NULL DEFAULT 'ics',
-  url TEXT NOT NULL,
-  username TEXT,
-  password TEXT,
-  last_sync_ts INTEGER,
-  last_error TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS buddies (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  url TEXT NOT NULL,
-  secret TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS notifications (
-  id TEXT PRIMARY KEY,
-  message TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'info',
-  read INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS event_series (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  color TEXT NOT NULL DEFAULT '#0984e3',
-  start_minute INTEGER NOT NULL,
-  duration_minutes INTEGER NOT NULL,
-  freq TEXT NOT NULL,
-  interval INTEGER NOT NULL DEFAULT 1,
-  days TEXT NOT NULL DEFAULT '',
-  start_day TEXT NOT NULL,
-  until_day TEXT,
-  fixed INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS series_exceptions (
-  series_id TEXT NOT NULL,
-  day TEXT NOT NULL,
-  PRIMARY KEY (series_id, day)
-);
-CREATE TABLE IF NOT EXISTS pushed_blocks (
-  uid TEXT NOT NULL,
-  source_id TEXT NOT NULL,
-  href TEXT NOT NULL,
-  start_ts INTEGER NOT NULL,
-  end_ts INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  PRIMARY KEY (uid, source_id)
-);
-`);
-
-function ensureColumn(table, column, ddl) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
-}
-ensureColumn('events', 'all_day', 'all_day INTEGER NOT NULL DEFAULT 0');
-ensureColumn('events', 'source_id', 'source_id TEXT');
-ensureColumn('events', 'external_uid', 'external_uid TEXT');
-ensureColumn('calendar_sources', 'push_enabled', 'push_enabled INTEGER NOT NULL DEFAULT 0');
-ensureColumn('tasks', 'category', "category TEXT NOT NULL DEFAULT 'work'");
-// Occurrences of a repeating event are ordinary event rows tied to their series.
-ensureColumn('events', 'series_id', 'series_id TEXT');
-ensureColumn('events', 'occurrence_day', 'occurrence_day TEXT');
-ensureColumn('events', 'preferred_start_ts', 'preferred_start_ts INTEGER');
-ensureColumn('events', 'conflict', 'conflict INTEGER NOT NULL DEFAULT 0');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS events_series_day ON events (series_id, occurrence_day) WHERE series_id IS NOT NULL');
+// What is deleted is overwritten, not left in unused pages (a clear of where events are, Phase 12a,
+// is removed for real; places-store.js clearPlaces also empties the write-ahead log).
+db.pragma('secure_delete = ON');
+// Foreign keys are enforced (better-sqlite3's default too; said here so no one has to know that).
+db.pragma('foreign_keys = ON');
+// Throws (and so stops startup) when the database is from a newer Flow or a migration fails. The
+// journal triggers are installed again afterwards (docs/MIGRATIONS.md §5 rule 8).
+upgrade(db, undefined, { backupDir: path.join(DATA_DIR, 'backups') });
+// No act runs before anything else does: one left open is closed (journal.js closeOpenActs).
+closeOpenActs(db);
 
 export const uid = () => crypto.randomBytes(8).toString('hex');
 export const newSecret = () => crypto.randomBytes(16).toString('hex');
@@ -129,24 +34,8 @@ const DEFAULT_SETTINGS = {
   timeZone: [process.env.TZ, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC'].find(isValidTimeZone),
   autoTimeZone: true,
   horizonDays: 14,
-  workHours: {
-    mon: { enabled: true, start: '09:00', end: '17:00' },
-    tue: { enabled: true, start: '09:00', end: '17:00' },
-    wed: { enabled: true, start: '09:00', end: '17:00' },
-    thu: { enabled: true, start: '09:00', end: '17:00' },
-    fri: { enabled: true, start: '09:00', end: '17:00' },
-    sat: { enabled: false, start: '10:00', end: '14:00' },
-    sun: { enabled: false, start: '10:00', end: '14:00' },
-  },
-  personalHours: {
-    mon: { enabled: true, start: '17:30', end: '21:30' },
-    tue: { enabled: true, start: '17:30', end: '21:30' },
-    wed: { enabled: true, start: '17:30', end: '21:30' },
-    thu: { enabled: true, start: '17:30', end: '21:30' },
-    fri: { enabled: true, start: '17:30', end: '21:30' },
-    sat: { enabled: true, start: '09:00', end: '19:00' },
-    sun: { enabled: true, start: '09:00', end: '19:00' },
-  },
+  workHours: DEFAULT_WORK_HOURS,
+  personalHours: DEFAULT_PERSONAL_HOURS,
   ollama: {
     url: process.env.OLLAMA_URL || 'http://localhost:11434',
     model: process.env.OLLAMA_MODEL || 'llama3.2',
@@ -158,6 +47,12 @@ const DEFAULT_SETTINGS = {
     ttsModel: process.env.TTS_MODEL || 'speaches-ai/Kokoro-82M-v1.0-ONNX',
     ttsVoice: process.env.TTS_VOICE || 'af_heart',
   },
+  capture: {
+    // Clear commitments in a capture ("I need to…") become tasks without a review step.
+    autoCreateTasks: true,
+  },
+  // Where Flow may reach you when it is closed: Home Assistant and a speaker, both off (Phase 7b).
+  notify: structuredClone(DEFAULT_NOTIFY),
 };
 
 /** The settings a fresh install starts with (from env vars where set). */
@@ -165,19 +60,29 @@ export function defaultSettings() {
   return structuredClone(DEFAULT_SETTINGS);
 }
 
-export function getSettings() {
+/** The settings row as stored (parsed), or undefined. Keys Flow no longer knows stay in it. */
+function storedSettings() {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('app');
-  const base = structuredClone(DEFAULT_SETTINGS);
-  if (!row) return base;
-  const saved = JSON.parse(row.value);
-  return {
-    ...base,
-    ...saved,
-    workHours: { ...base.workHours, ...(saved.workHours || {}) },
-    personalHours: { ...base.personalHours, ...(saved.personalHours || {}) },
-    ollama: { ...base.ollama, ...(saved.ollama || {}) },
-    whisper: { ...base.whisper, ...(saved.whisper || {}) },
-  };
+  return row ? JSON.parse(row.value) : undefined;
+}
+
+/** The settings, known keys only, over the defaults; a stored value that cannot be read is served as a safe default (settings.js readSettings). */
+export function getSettings() {
+  return readSettings(storedSettings(), DEFAULT_SETTINGS).value;
+}
+
+/**
+ * At startup: when the stored settings hold values that cannot be read (an earlier version stored
+ * them unchecked), write what is served in their place, keep every other key of the row, and tell
+ * the owner which fields. → the paths repaired
+ */
+export function repairSettings() {
+  const stored = storedSettings();
+  const { value, repaired } = readSettings(stored, DEFAULT_SETTINGS);
+  if (!repaired.length) return repaired;
+  saveSettings(value);
+  notify(`Some settings could not be read and are back to a safe default: ${repaired.map((p) => p || 'all').join(', ')}. Check them in Settings.`, 'warning');
+  return repaired;
 }
 
 /** Plan in `tz` from now on: Node re-reads TZ, so every local-time calculation follows. */
@@ -200,14 +105,24 @@ export function rotateFeedToken() {
   return token;
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/**
+ * Store `settings` (known keys) over the stored row: keys an earlier version stored are kept, unread,
+ * at the top level and inside the hours and service objects; a weekday's hours are replaced whole.
+ */
 export function saveSettings(settings) {
+  const stored = storedSettings();
+  const row = isObject(stored) ? { ...stored } : {};
+  for (const [key, value] of Object.entries(settings)) row[key] = isObject(value) && isObject(row[key]) ? { ...row[key], ...value } : value;
+  // The same settings again (or none, over none stored) write nothing.
+  if (JSON.stringify(row) === JSON.stringify(stored ?? {})) return;
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run('app', JSON.stringify(settings));
+    .run('app', JSON.stringify(row));
 }
 
+/** A message for Flow's list (a buddy's answer, a setting repaired): a nudge of kind message, said at once and quietly. */
 export function notify(message, kind = 'info') {
-  db.prepare('INSERT INTO notifications (id, message, kind, read, created_at) VALUES (?, ?, ?, 0, ?)')
-    .run(uid(), message, kind, Date.now());
+  addMessage(db, Date.now(), message, kind, uid);
 }
 
 export function seedIfEmpty() {
@@ -220,11 +135,11 @@ export function seedIfEmpty() {
 
   const day = 24 * 60 * 60 * 1000;
   const insertTask = db.prepare(`INSERT INTO tasks
-    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, category, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?)`);
-  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, 'work', now);
-  insertTask.run(uid(), 'Set your work & personal hours', 'Open Settings and tell Flow when you work and when you have personal time — work tasks go into work hours, home tasks into evenings and weekends.', projectId, 'medium', 30, 30, now + 2 * day, 'work', now);
-  insertTask.run(uid(), 'Try a personal task', 'This one is 🏠 Personal, so Flow schedules it in your evening or weekend hours — grocery runs, workouts, family time all live here.', projectId, 'medium', 60, 30, now + 3 * day, 'personal', now);
+    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, category, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`);
+  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, 'work', now, now);
+  insertTask.run(uid(), 'Set your work & personal hours', 'Open Settings and tell Flow when you work and when you have personal time — work tasks go into work hours, home tasks into evenings and weekends.', projectId, 'medium', 30, 30, now + 2 * day, 'work', now, now);
+  insertTask.run(uid(), 'Try a personal task', 'This one is 🏠 Personal, so Flow schedules it in your evening or weekend hours — grocery runs, workouts, family time all live here.', projectId, 'medium', 60, 30, now + 3 * day, 'personal', now, now);
 
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('seeded', '1');
 }

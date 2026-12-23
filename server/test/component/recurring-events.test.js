@@ -3,13 +3,17 @@
 import { describe, test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
 let server;
 
 before(async () => {
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -18,7 +22,7 @@ const post = (p, body) => server.api(p, { method: 'POST', body });
 const patch = (p, body) => server.api(p, { method: 'PATCH', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 const events = async () => (await server.api('/events')).data;
-const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const today = () => { const d = new Date(clock()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
 /** UTC timestamp `days` from today at hour `h`. */
 const at = (days, h) => today() + days * DAY + h * H;
 const key = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -247,5 +251,109 @@ describe('editing and deleting repeating events', () => {
     const { data: info } = await server.api('/feed-info');
     const ics = await (await fetch(`${server.url}/api/feed/${info.token}.ics`)).text();
     assert.ok((ics.match(/SUMMARY:Gym\r\n/g) || []).length >= 90);
+  });
+});
+
+describe('versions of repeating events', () => {
+  test('a stale edit of one occurrence is refused', async () => {
+    const { data } = await post('/events', { title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 9) + H / 4, repeat: { freq: 'daily' }, fixed: true });
+    const [first, second] = await ofSeries(data.event.series_id);
+    assert.equal(first.version, 1);
+    const ok = await patch(`/events/${first.id}`, { title: 'Standup (moved)', start_ts: at(1, 10), end_ts: at(1, 10) + H / 4, version: 1 });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.event.version, 2);
+    const stale = await patch(`/events/${first.id}`, { title: 'Other device', version: 1 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.current.title, 'Standup (moved)');
+    assert.equal((await ofSeries(data.event.series_id)).find((e) => e.id === second.id).version, 1, 'the rest are untouched');
+  });
+
+  test('editing a series gives its new occurrences a fresh version', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const [first] = await ofSeries(data.event.series_id);
+    assert.equal((await patch(`/events/${first.id}`, { title: 'Gym', scope: 'series', version: 2 })).status, 409, 'the version of the occurrence addressed is checked');
+    const res = await patch(`/events/${first.id}`, { title: 'Gym', start_ts: at(1, 6), end_ts: at(1, 7), scope: 'series', version: 1 });
+    assert.equal(res.status, 200);
+    const after = await ofSeries(data.event.series_id);
+    assert.ok(after.every((e) => e.version === 1), 'regenerated occurrences are new rows at version 1');
+    assert.equal((await patch(`/events/${first.id}`, { title: 'Regenerated away', version: 1 })).status, 404, 'a second device holding a regenerated occurrence gets 404');
+  });
+
+  test('editing a series through an occurrence another device has since changed is refused', async () => {
+    // Today's occurrence is under way, so a series edit keeps it: its version says the series changed.
+    const now = clock();
+    const { data } = await post('/events', { title: 'Shift', start_ts: now - H / 2, end_ts: now + H / 2, repeat: { freq: 'daily' }, fixed: true });
+    const [running, next] = await ofSeries(data.event.series_id);
+    assert.ok(running.start_ts <= now && next.start_ts > now);
+    const edited = await patch(`/events/${next.id}`, { title: 'Late shift', start_ts: next.start_ts + H, end_ts: next.end_ts + H, scope: 'series', version: 1 });
+    assert.equal(edited.status, 200);
+    const stale = await patch(`/events/${running.id}`, { title: 'Early shift', scope: 'series', version: running.version });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.code, 'conflict');
+    assert.equal(stale.data.current.repeat.freq, 'daily');
+    assert.equal(stale.data.current.version, running.version + 1);
+    assert.ok((await ofSeries(data.event.series_id)).filter((e) => e.start_ts > now).every((e) => e.title === 'Late shift'), 'nothing was written');
+    // With the current version, or with none, the edit goes through.
+    assert.equal((await patch(`/events/${running.id}`, { title: 'Early shift', scope: 'series', version: stale.data.current.version })).status, 200);
+    assert.equal((await patch(`/events/${running.id}`, { title: 'Any shift', scope: 'series' })).status, 200);
+  });
+
+  test('an occurrence that moved to avoid a clash keeps its version', async () => {
+    const { data } = await post('/events', { title: 'Walk', start_ts: at(2, 12), end_ts: at(2, 13), repeat: { freq: 'daily' } });
+    const before = (await ofSeries(data.event.series_id))[0];
+    await post('/events', { title: 'Lunch meeting', start_ts: at(2, 12), end_ts: at(2, 13) });
+    const moved = (await ofSeries(data.event.series_id)).find((e) => e.id === before.id);
+    assert.notEqual(moved.start_ts, before.start_ts, 'it slid out of the way');
+    assert.equal(moved.version, 1);
+  });
+});
+
+describe('the zone of a series', () => {
+  test('the series tells the client whether it keeps its zone', async () => {
+    const { data: kept } = await post('/events', { title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 9) + H / 4, repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+    assert.deepEqual(kept.series, { id: kept.event.series_id, freq: 'daily', interval: 1, days: [], until: null, fixed: 1, keep_zone: 1 });
+    const { data: routine } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    assert.equal(routine.series.keep_zone, 0);
+    const listed = await events();
+    assert.ok(listed.filter((e) => e.series_id === kept.event.series_id).every((e) => e.keep_zone === 1 && e.zone === 'UTC'));
+    assert.ok(listed.filter((e) => e.series_id === routine.event.series_id).every((e) => e.keep_zone === 0 && e.zone === null));
+  });
+});
+
+describe('travel around repeating events', () => {
+  test("a repeating event's buffers apply to every occurrence", async () => {
+    const { status, data } = await post('/events', {
+      title: 'Swimming', start_ts: at(1, 18), end_ts: at(1, 19), repeat: { freq: 'weekly' }, fixed: true, travel_before_minutes: 20, travel_after_minutes: 25,
+    });
+    assert.equal(status, 200);
+    const occ = await ofSeries(data.event.series_id);
+    assert.ok(occ.length >= 12);
+    assert.ok(occ.every((e) => e.travel_before_minutes === 20 && e.travel_after_minutes === 25));
+    const rows = data.schedule.shape.filter((r) => occ.some((e) => e.id === r.event_id));
+    assert.ok(rows.some((r) => r.start_ts === at(1, 18) - 20 * 60 * 1000 && r.end_ts === at(1, 18)), 'the way there of the first one');
+    // Changed for the series: every occurrence to come follows; a field not sent keeps its value.
+    const res = await patch(`/events/${occ[1].id}`, { scope: 'series', travel_before_minutes: 40 });
+    assert.equal(res.status, 200);
+    const after = await ofSeries(data.event.series_id);
+    assert.ok(after.every((e) => e.travel_before_minutes === 40 && e.travel_after_minutes === 25));
+    assert.equal((await post('/events', { title: 'Bad', start_ts: at(1, 9), end_ts: at(1, 10), repeat: { freq: 'daily' }, travel_before_minutes: 300 })).status, 400);
+  });
+
+  test('an occurrence edited alone keeps its own', async () => {
+    const { data } = await post('/events', { title: 'Lesson', start_ts: at(2, 16), end_ts: at(2, 17), repeat: { freq: 'weekly' }, fixed: true, travel_after_minutes: 30 });
+    const [first, second] = await ofSeries(data.event.series_id);
+    const res = await patch(`/events/${second.id}`, { travel_after_minutes: 0, travel_before_minutes: 15 });
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.data.event.series_id, res.data.event.travel_before_minutes, res.data.event.travel_after_minutes], [null, 15, 0]);
+    assert.equal(res.data.event.id, second.id);
+    const rest = await ofSeries(data.event.series_id);
+    assert.ok(rest.every((e) => e.travel_after_minutes === 30 && e.travel_before_minutes === 0));
+    assert.ok(rest.some((e) => e.id === first.id));
+    // A one-off event takes travel too, and a later edit without it keeps it.
+    const { data: once } = await post('/events', { title: 'Notary', start_ts: at(3, 11), end_ts: at(3, 12), travel_before_minutes: 35 });
+    assert.equal(once.event.travel_before_minutes, 35);
+    const renamed = await patch(`/events/${once.event.id}`, { title: 'Notary (signing)' });
+    assert.deepEqual([renamed.data.event.travel_before_minutes, renamed.data.event.travel_after_minutes], [35, 0]);
+    assert.equal((await patch(`/events/${once.event.id}`, { travel_after_minutes: 'later' })).status, 400);
   });
 });

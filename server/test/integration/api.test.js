@@ -1,13 +1,17 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed, overlaps } from './helpers.js';
+import { startServer, clearSeed, overlaps, waitFor } from './helpers.js';
 import { parseICS } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let server;
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret', CORS_ORIGINS: 'https://app.example.com' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret', CORS_ORIGINS: 'https://app.example.com' });
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -21,8 +25,16 @@ test('health is public and identifies a Flow server', async () => {
 test('signing in returns a token that unlocks the API', async () => {
   const ok = await server.api('/auth/login', { method: 'POST', body: { password: 'it-secret' }, auth: false });
   assert.equal(ok.status, 200);
-  assert.equal(ok.data.token, 'it-secret');
+  assert.notEqual(ok.data.token, 'it-secret', 'a session token, not the password');
   assert.equal((await server.api('/tasks', { headers: { 'x-auth-token': ok.data.token }, auth: false })).status, 200);
+});
+
+test('sign in, use the session, sign out', async () => {
+  const { data } = await server.api('/auth/login', { method: 'POST', body: { password: 'it-secret' }, auth: false });
+  const headers = { 'x-auth-token': data.token };
+  assert.equal((await server.api('/tasks', { headers, auth: false })).status, 200);
+  assert.equal((await server.api('/auth/logout', { method: 'POST', body: {}, headers, auth: false })).status, 200);
+  assert.equal((await server.api('/tasks', { headers, auth: false })).status, 401);
 });
 
 test('CORS: the Android app and configured origins are allowed', async () => {
@@ -97,7 +109,7 @@ test('published iCal feed contains the plan; rotating the secret gives a new wor
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/calendar/);
   const text = await res.text();
-  const now = Date.now();
+  const now = clock();
   const events = parseICS(text, now - 24 * H, now + 30 * 24 * H);
   assert.ok(events.some((e) => e.title === 'Write integration tests · Flow'));
 
@@ -112,4 +124,26 @@ test('notifications can be read and cleared', async () => {
   assert.ok(data.every((n) => n.read === 1));
   await server.api('/notifications', { method: 'DELETE' });
   assert.deepEqual((await server.api('/notifications')).data, []);
+});
+
+test('a meeting about to start is said once by the tick, in the old list and in the status', async () => {
+  // This server's own clock, started with it.
+  const clock = runningFrom(MONDAY_9);
+  const quick = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret', TICK_MS: '200' });
+  try {
+    await clearSeed(quick);
+    const start = clock() + 4 * 60 * 1000;
+    const { data: { event } } = await quick.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: start, end_ts: start + H / 4 } });
+    const said = await waitFor(async () => (await quick.api('/notifications')).data.find((n) => /Standup/.test(n.message)), { what: 'the meeting to be said' });
+    assert.equal(said.read, 0);
+    assert.equal(said.kind, 'info');
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal((await quick.api('/notifications')).data.filter((n) => /Standup/.test(n.message)).length, 1, 'said once');
+    const { data: status } = await quick.api('/status');
+    assert.ok(status.nudges.last_sent_at >= said.created_at);
+    assert.equal(status.nudges.failed, 0);
+    await quick.api(`/events/${event.id}`, { method: 'DELETE' });
+  } finally {
+    await quick.stop();
+  }
 });
