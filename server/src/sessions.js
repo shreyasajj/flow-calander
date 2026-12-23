@@ -6,7 +6,8 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /**
  * Sessions in the `sessions` table, so they survive restarts and updates. Only a SHA-256 of each
- * token is stored, so a copy of the database can't be used to sign in.
+ * token is stored, so a copy of the database can't be used to sign in. A token carries 256 random
+ * bits and is never a password, so there is nothing to guess and no slow hash is needed.
  */
 export class SessionStore {
   /** @param {{ renew?: string[] }} [options]  kinds whose expiry moves forward while they are used */

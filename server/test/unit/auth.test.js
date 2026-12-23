@@ -10,6 +10,8 @@ import { createToken, revokeToken, findToken } from '../../src/tokens.js';
 import { safeEqual, bearerOf, tokenMayCall, isPublicPath, syncPasswordSessions, identify } from '../../src/auth.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+/** The stored kind of a session the owner started with APP_PASSWORD. */
+const KIND = { owner: 'password' };
 
 function database() {
   const db = new Database(':memory:');
@@ -30,6 +32,14 @@ test('safeEqual is true only for equal non-empty text', () => {
   assert.equal(safeEqual(42, 42), false);
   assert.equal(safeEqual('42', 42), false);
   assert.equal(safeEqual({}, 'x'), false);
+  assert.equal(safeEqual('pässwörd ✓', 'pässwörd ✓'), true, 'not only ASCII');
+  assert.equal(safeEqual('secret', 'secret\0'), false, 'a zero at the end is a character');
+  for (const n of [4091, 4092, 4093, 10_000]) {
+    const long = 's'.repeat(n);
+    assert.equal(safeEqual(long, 's'.repeat(n)), true, `${n} characters`);
+    assert.equal(safeEqual(long, `${long.slice(1)}t`), false, `${n} characters, the last different`);
+    assert.equal(safeEqual(long, `${long}s`), false, `${n} characters and one more`);
+  }
 });
 
 test('a bearer header yields its token, a malformed one an empty token, anything else nothing', () => {
@@ -109,14 +119,14 @@ test('the same password keeps sessions, a changed or removed one ends them', () 
   const db = database();
   const store = new SessionStore(db, DAY);
   assert.equal(syncPasswordSessions(db, 'pw', store), 0, 'first start: nothing to end');
-  const session = store.add('password');
+  const session = store.add(KIND.owner);
   const app = store.add('app');
   assert.equal(syncPasswordSessions(db, 'pw', store), 0);
   assert.equal(store.get(session), 'password');
   assert.equal(syncPasswordSessions(db, 'other', store), 1);
   assert.equal(store.get(session), undefined);
   assert.equal(store.get(app), 'app', 'Authelia sessions are not touched');
-  const next = store.add('password');
+  const next = store.add(KIND.owner);
   assert.equal(syncPasswordSessions(db, 'other', store), 0, 'the new password is remembered');
   assert.equal(syncPasswordSessions(db, '', store), 1);
   assert.equal(store.get(next), undefined);
@@ -129,10 +139,10 @@ test('a corrupt check value ends password sessions instead of failing', () => {
   const db = database();
   const store = new SessionStore(db, DAY);
   syncPasswordSessions(db, 'pw', store);
-  store.add('password');
+  store.add(KIND.owner);
   for (const broken of ['nonsense', 'scrypt$zz$zz', 'scrypt$00$00']) {
     db.prepare("UPDATE settings SET value = ? WHERE key = 'password_check'").run(broken);
-    store.add('password');
+    store.add(KIND.owner);
     assert.ok(syncPasswordSessions(db, 'pw', store) >= 1, broken);
   }
   assert.equal(syncPasswordSessions(db, 'pw', store), 0, 'a fresh value is stored');
@@ -152,7 +162,7 @@ function world({ password = 'pw', oidc = true } = {}) {
   const sessions = new SessionStore(db, DAY);
   const browser = sessions.add('browser');
   const tokens = {
-    password: sessions.add('password'),
+    owner: sessions.add(KIND.owner),
     app: sessions.add('app'),
     browser,
     integration: createToken(db, { name: 'HA', scopes: ['say', 'read'] }, { makeId: () => 'tok1', now: NOW }).token,
@@ -166,7 +176,7 @@ test('an open server lets anyone in', () => {
   const { who, tokens } = world({ password: '', oidc: false });
   assert.deepEqual(who({}), { kind: 'open' });
   assert.deepEqual(who({ authorization: 'Bearer flow_nope' }), { kind: 'open' });
-  assert.deepEqual(who({ 'x-auth-token': tokens.password }), { kind: 'open' });
+  assert.deepEqual(who({ 'x-auth-token': tokens.owner }), { kind: 'open' });
 });
 
 test('a live integration token is recognised with its scopes', () => {
@@ -176,8 +186,8 @@ test('a live integration token is recognised with its scopes', () => {
 
 test('a bearer header that is not a live token is a bad token even with a valid session beside it', () => {
   const { db, who, tokens } = world();
-  const beside = { 'x-auth-token': tokens.password, cookie: `flow_session=${tokens.browser}` };
-  for (const value of ['flow_nope', tokens.password, tokens.app, 'pw', `${tokens.integration}x`]) {
+  const beside = { 'x-auth-token': tokens.owner, cookie: `flow_session=${tokens.browser}` };
+  for (const value of ['flow_nope', tokens.owner, tokens.app, 'pw', `${tokens.integration}x`]) {
     assert.deepEqual(who({ authorization: `Bearer ${value}`, ...beside }), { kind: 'bad_token' }, value);
   }
   revokeToken(db, 'tok1', NOW);
@@ -186,7 +196,7 @@ test('a bearer header that is not a live token is a bad token even with a valid 
 
 test('a malformed bearer header is a bad token, never a fall-through to the session beside it', () => {
   const { who, tokens } = world();
-  const beside = { 'x-auth-token': tokens.password, cookie: `flow_session=${tokens.browser}` };
+  const beside = { 'x-auth-token': tokens.owner, cookie: `flow_session=${tokens.browser}` };
   for (const value of ['Bearer', 'Bearer ', 'bearer  ', `Bearer ${tokens.integration} extra`, `Bearer${tokens.integration}`]) {
     assert.deepEqual(who({ authorization: value, ...beside }), { kind: 'bad_token' }, value);
   }
@@ -195,15 +205,15 @@ test('a malformed bearer header is a bad token, never a fall-through to the sess
 test('a non-bearer authorization header is ignored', () => {
   const { who, tokens } = world();
   assert.equal(who({ authorization: 'Basic dXNlcjpwYXNz' }), null);
-  assert.deepEqual(who({ authorization: 'Basic dXNlcjpwYXNz', 'x-auth-token': tokens.password }), { kind: 'session', via: 'header' });
+  assert.deepEqual(who({ authorization: 'Basic dXNlcjpwYXNz', 'x-auth-token': tokens.owner }), { kind: 'session', via: 'header' });
 });
 
 test('a password session is accepted only while a password is configured', () => {
-  assert.deepEqual(world().who({ 'x-auth-token': world().tokens.password }), null, 'a session of another database is nobody');
-  const withPassword = world();
-  assert.deepEqual(withPassword.who({ 'x-auth-token': withPassword.tokens.password }), { kind: 'session', via: 'header' });
+  assert.deepEqual(world().who({ 'x-auth-token': world().tokens.owner }), null, 'a session of another database is nobody');
+  const configured = world();
+  assert.deepEqual(configured.who({ 'x-auth-token': configured.tokens.owner }), { kind: 'session', via: 'header' });
   const without = world({ password: '' });
-  assert.equal(without.who({ 'x-auth-token': without.tokens.password }), null);
+  assert.equal(without.who({ 'x-auth-token': without.tokens.owner }), null);
 });
 
 test('the password itself is not a session', () => {
@@ -221,7 +231,7 @@ test('an app session is accepted only with OIDC', () => {
 test('a browser cookie is a cookie session', () => {
   const { who, tokens } = world();
   assert.deepEqual(who({ cookie: `flow_session=${tokens.browser}` }), { kind: 'session', via: 'cookie' });
-  assert.deepEqual(who({ cookie: `flow_session=${tokens.browser}`, 'x-auth-token': tokens.password }), { kind: 'session', via: 'header' }, 'a header session needs no origin check');
+  assert.deepEqual(who({ cookie: `flow_session=${tokens.browser}`, 'x-auth-token': tokens.owner }), { kind: 'session', via: 'header' }, 'a header session needs no origin check');
 });
 
 test('a browser session sent as a header is nobody', () => {

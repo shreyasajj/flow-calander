@@ -26,7 +26,7 @@ export function installAuth(app, { db, env, oidc, loginLimiter }) {
   if (!required) console.warn(OPEN_WARNING);
 
   const who = (req) => identify(req, { db, password, oidc, sessions, findToken, now: Date.now() });
-  const passwordSession = (req) => {
+  const ownSession = (req) => {
     const token = req.headers['x-auth-token'];
     return password && sessions.get(token) === 'password' ? token : undefined;
   };
@@ -55,7 +55,7 @@ export function installAuth(app, { db, env, oidc, loginLimiter }) {
   });
 
   app.post('/api/auth/logout', (req, res, next) => {
-    const token = passwordSession(req);
+    const token = ownSession(req);
     if (token) sessions.delete(token);
     // With Authelia, its own handler also ends an app or browser session sent with the request.
     res.locals.signedOut = Boolean(token);

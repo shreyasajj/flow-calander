@@ -1,14 +1,25 @@
 // Authentication decisions as plain functions: who is calling, what an integration token may
 // reach, and when password sessions end. Takes the database as an argument; never imports ./db.js.
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
-const digest = (value) => createHash('sha256').update(value).digest();
+const BLOCK = 4096;
+
+/** `bytes` with their length in front, filled with zeros to `size`. */
+function framed(bytes, size) {
+  const frame = Buffer.alloc(size);
+  frame.writeUInt32BE(bytes.length);
+  bytes.copy(frame, 4);
+  return frame;
+}
 
 /** Constant-time equality of two strings. false unless both are non-empty strings. */
 export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
-  // Digests have equal lengths, so the time depends neither on the lengths nor on where they differ.
-  return timingSafeEqual(digest(a), digest(b));
+  // Both are compared in frames of one size, a whole number of blocks: the time depends neither on
+  // where they differ nor on the length of a secret that fits a block. Nothing is hashed or kept.
+  const [left, right] = [Buffer.from(a), Buffer.from(b)];
+  const size = Math.ceil((Math.max(left.length, right.length) + 4) / BLOCK) * BLOCK;
+  return timingSafeEqual(framed(left, size), framed(right, size));
 }
 
 /**

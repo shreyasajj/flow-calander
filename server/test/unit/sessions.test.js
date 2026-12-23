@@ -7,6 +7,8 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { SessionStore, sessionTtl } from '../../src/sessions.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+/** The stored kind of a session the owner started with APP_PASSWORD. */
+const KIND = { owner: 'password' };
 
 function database() {
   const db = new Database(':memory:');
@@ -21,13 +23,13 @@ test('sessions are stored hashed, keep kinds apart, expire, and can be revoked',
   const store = new SessionStore(db, 100);
   const browser = store.add('browser');
   const app = store.add('app');
-  const password = store.add('password');
+  const owner = store.add(KIND.owner);
   assert.equal(store.get(browser), 'browser');
   assert.equal(store.get(app), 'app');
-  assert.equal(store.get(password), 'password');
+  assert.equal(store.get(owner), 'password');
   const rows = db.prepare('SELECT * FROM sessions').all();
   const stored = JSON.stringify(rows);
-  for (const token of [browser, app, password]) {
+  for (const token of [browser, app, owner]) {
     assert.ok(!stored.includes(token), 'raw tokens are never stored');
     assert.ok(rows.some((r) => r.hash === SessionStore.hash(token)));
   }
@@ -67,33 +69,33 @@ test('a session in use is renewed once more than half its life is gone', (t) => 
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const db = database();
   const store = new SessionStore(db, 100, { renew: ['password'] });
-  const password = store.add('password');
+  const owner = store.add(KIND.owner);
   const app = store.add('app');
   t.mock.timers.tick(40);
-  assert.equal(store.get(password), 'password');
-  assert.equal(expiresOf(db, password), 1100, 'more than half left: unchanged');
+  assert.equal(store.get(owner), 'password');
+  assert.equal(expiresOf(db, owner), 1100, 'more than half left: unchanged');
   t.mock.timers.tick(20);
-  assert.equal(store.get(password), 'password');
-  assert.equal(expiresOf(db, password), 1160, 'renewed from now');
+  assert.equal(store.get(owner), 'password');
+  assert.equal(expiresOf(db, owner), 1160, 'renewed from now');
   assert.equal(store.get(app), 'app');
   assert.equal(expiresOf(db, app), 1100, 'a kind not listed is never moved');
   t.mock.timers.tick(50);
   assert.equal(store.get(app), undefined);
-  assert.equal(store.get(password), 'password', 'the renewed session outlives its first expiry');
+  assert.equal(store.get(owner), 'password', 'the renewed session outlives its first expiry');
 });
 
 test('an unused session ends even when renewal is on', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const store = new SessionStore(database(), 100, { renew: ['password'] });
-  const password = store.add('password');
+  const owner = store.add(KIND.owner);
   t.mock.timers.tick(100);
-  assert.equal(store.get(password), undefined);
+  assert.equal(store.get(owner), undefined);
 });
 
 test('every session of one kind can be ended at once', () => {
   const store = new SessionStore(database(), DAY);
-  const one = store.add('password');
-  const two = store.add('password');
+  const one = store.add(KIND.owner);
+  const two = store.add(KIND.owner);
   const app = store.add('app');
   assert.equal(store.deleteKind('password'), 2);
   assert.equal(store.get(one), undefined);
