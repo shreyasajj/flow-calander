@@ -421,7 +421,10 @@ describe('when things go wrong', () => {
   test('after a restart the first capture is sorted in the planning time zone', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-capture-zone-'));
     const zone = 'Pacific/Auckland';
-    let s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1' }, { dataDir });
+    // Neither server ticks while the test runs: only the pass made at startup can sort the thought, and
+    // the first server never asks the model once it is reachable.
+    const env = { ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1', CAPTURE_TICK_MS: '60000' };
+    let s = await startServer(env, { dataDir });
     const model = await startFake({ 'POST /api/chat': items({ kind: 'note', title: 'Zone' }) });
     try {
       await clearSeed(s);
@@ -430,8 +433,7 @@ describe('when things go wrong', () => {
       const { data } = await s.api('/capture', { method: 'POST', body: { text: 'water the plants tomorrow', wait_ms: 1000 } });
       await pointAt(model.url, s);
       await s.stop();
-      // Only the pass made at startup can sort it: the next one is a minute away.
-      s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1', CAPTURE_TICK_MS: '60000' }, { dataDir });
+      s = await startServer(env, { dataDir });
       const done = await processed(data.capture.id, s);
       const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
         timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
