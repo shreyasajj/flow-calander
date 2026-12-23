@@ -1107,6 +1107,9 @@ test('8a: where a spoken note goes, and the words kept', () => {
     ['Checkpoint for Docker got the containers building.', { project: 'docker', text: 'got the containers building.' }],
     ['save my progress on garden shed, the roof is on', { project: 'shed', text: 'the roof is on' }],
     ['checkpoint for flow: got it built today', { why: 'many', names: ['Flow app', 'Flow server'] }],
+    // The spaces around the mark belong to neither the name nor the words; a mark with no name before it is no mark.
+    ['checkpoint for docker \t :  got it built today', { project: 'docker', text: 'got it built today' }],
+    ['checkpoint for : docker got it built', { project: 'docker', text: 'got it built' }],
     ['checkpoint for boats: got it built today', { why: 'none' }],
     ['checkpoint: got it built today', { why: 'unnamed' }],
     ['note for next time: Check the proxy. Then the docs!', { why: 'unnamed' }],

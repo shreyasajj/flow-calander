@@ -17,6 +17,8 @@ import { writeProfile } from '../../src/profile.js';
 import { say } from '../../src/say.js';
 import { findMemories, listMemories } from '../../src/memory-store.js';
 import { readContext } from '../../src/said-context.js';
+import { checkpointSaid } from '../../src/intents.js';
+import { MAX_TEXT } from '../../src/capture.js';
 import { scenario, ids, seeded, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
 
 /**
@@ -56,6 +58,17 @@ test('a search over 5,000 memories of 200 characters is within 15 ms; a page of 
   // A page of 50: Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.0302, 0.0309, 0.0315,
   // 0.0316, 0.0321, 0.0313. The budget by the rule, 0.049 (the plan's ceiling, 5 ms, was the budget).
   withinBudget(t, 'a page of 50 of 5,000 memories', () => listMemories(db), 0.049, { batch: 20 });
+});
+
+test('a note said with the longest run of spaces accepted is read within 5 ms', (t) => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const note = 'checkpoint for +  x got it built';
+  const text = note.replace('  ', '\t'.repeat(MAX_TEXT - note.length + 2));
+  assert.equal(text.length, MAX_TEXT);
+  assert.equal(checkpointSaid(db, text, 0).why, 'none');
+  // 33 ms when every space was tried as the end of the name (the cost grew with the square of the run).
+  withinBudget(t, 'a note with a long run of spaces', () => checkpointSaid(db, text, 0), 5);
 });
 
 test('a question said, with what "that" is written, is within 1 ms of the same question before Phase 9', async (t) => {

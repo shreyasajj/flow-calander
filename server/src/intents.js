@@ -1019,9 +1019,11 @@ export function checkpointSaid(db, text, now) {
   const withName = word && rest.match(new RegExp(`^${word}\\s+(.*)$`, 'is'));
   if (withName) {
     const after = withName[1];
-    const cut = after.match(/^([^:,]+?)\s*[:,]\s*(.*)$/s);
-    if (cut) [, named, rest] = cut;
-    else {
+    const mark = after.search(/[:,]/);
+    if (mark > 0) {
+      named = after.slice(0, mark).trimEnd();
+      rest = after.slice(mark + 1).trimStart();
+    } else {
       const tokens = after.split(/\s+/);
       const names = new Set(projectRows(db).map((p) => plainWords(p.name)));
       let longest = 0;
