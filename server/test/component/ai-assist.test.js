@@ -356,9 +356,10 @@ describe('a model that fails (Phase 9 E4, against the fake at the HTTP boundary)
         const { status } = await say('book the dentist');
         assert.equal(status, 502);
       }
-      model.huge(5 * 1024 * 1024);
+      // Far more than the sockets of any system hold, so what was written shows where the reading stopped.
+      model.huge(64 * 1024 * 1024);
       await say('book the dentist');
-      assert.ok(model.streamed < 2.5 * 1024 * 1024, `${model.streamed} of 5 MB written`);
+      assert.ok(model.streamed < 32 * 1024 * 1024, `${model.streamed} of 64 MB written`);
     } finally {
       await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
       await model.close();

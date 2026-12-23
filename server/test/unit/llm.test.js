@@ -68,19 +68,33 @@ test('a call that takes longer than the timeout is abandoned', async () => {
   timer.abort();
 });
 
-test('a reply over 256 KB is unreadable, and the read stops', async () => {
+test('a reply over 256 KB is unreadable, and the read stops', async (t) => {
   assert.equal(MAX_REPLY_BYTES, 256 * 1024);
   const model = await startFakeModel();
   try {
     model.huge(5 * 1024 * 1024);
     await assert.rejects(call({ base: model.url }), (e) => e.badOutput === true && /valid JSON/.test(e.message));
-    // The rest was never asked for: what the fake wrote is the cap and what the sockets held, far from 5 MB.
-    assert.ok(model.streamed < 2.5 * 1024 * 1024, `${model.streamed} of 5 MB written`);
-    // An error status with a body of 5 MB is read no further either.
-    model.status(500);
-    await assert.rejects(call({ base: model.url }), (e) => e.upstreamStatus === 500);
   } finally {
     await model.close();
+  }
+  // How far it reads is counted where it reads: what a server could write says how much the sockets
+  // hold, which is megabytes on some systems. An error status with such a body is read no further either.
+  const chunk = new Uint8Array(64 * 1024).fill(97);
+  for (const [status, refused] of [[200, (e) => e.badOutput === true], [500, (e) => e.upstreamStatus === 500]]) {
+    let asked = 0;
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(c) {
+        asked += 1;
+        if (asked > 80) c.close();
+        else c.enqueue(chunk);
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const fetched = t.mock.method(globalThis, 'fetch', async () => new Response(body, { status }));
+    await assert.rejects(call(), refused);
+    fetched.mock.restore();
+    assert.deepEqual([asked, cancelled], [5, true], `${status}: the chunk that passes the cap is the last one asked for`);
   }
 });
 
