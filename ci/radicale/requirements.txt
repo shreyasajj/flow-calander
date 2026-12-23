@@ -8,14 +8,10 @@ defusedxml==0.7.1 \
     --hash=sha256:1bb3032db185915b62d7c6209c5a8792be6a32ab2fedacc84e01b52c51aa3e69 \
     --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
     # via radicale
-libpass==1.9.6 \
-    --hash=sha256:11e348b81699354b2bf04675d5e044682ead3fe0da50fa642abc141adce5493b \
-    --hash=sha256:614f7711773cb7f1ccdb1089989be0096dcb1f18901c46cdee74d2d0a9f8aad8
-    # via radicale
 passlib==1.9.6 \
     --hash=sha256:6eb8d453f04020d45c0e3c8004e9a9d3ee3a95a20a4f228cd0ad4ef8f4f04084 \
     --hash=sha256:f9d440ac69d82781df69bc231b1f48b09f8578766c3baed45d2eb734ae320b46
-    # via libpass
+    # via radicale
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c \
     --hash=sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06
@@ -24,9 +20,9 @@ pytz==2026.6 \
     --hash=sha256:3b0fc2727707663d6e517936f444fd8a8b240f1fc32f4bf7ee03274245945284 \
     --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
     # via vobject
-radicale==3.9.2 \
-    --hash=sha256:88a28c460af1f1c09745fefe1fb91aaf1b631499240eaaef5796a347b4c965ba \
-    --hash=sha256:d0ac4d537d0d357507eab9792183aee8861bfe8330fa4787574a276a4b091695
+radicale==3.9.3 \
+    --hash=sha256:968c262fd82036da33667488e30aeb861dd80505429b40d10b384f07273aadc5 \
+    --hash=sha256:fade97e4d474152f6797f10bdcbedc3f9a9be28176056cf987bc5f3e864d1371
     # via -r requirements.in
 six==1.17.0 \
     --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274 \
