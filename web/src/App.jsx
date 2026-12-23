@@ -230,7 +230,7 @@ export default function App() {
           showToast(answers.length > 1 ? `${answers.at(-1)} (and ${answers.length - 1} more)` : answers[0]);
         }
         if (n) refresh().catch(() => {});
-      }).catch(() => {});
+      });
     }
     return data;
   }, [apply, syncDevice, showToast]);

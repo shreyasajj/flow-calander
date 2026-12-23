@@ -1121,6 +1121,13 @@ describe('<App> captures kept on the device', () => {
     expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
   });
 
+  it('a damaged entry in the queue does not stop the app: it opens, and what else waits is sent', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify([null, ...waiting]));
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    await waitFor(() => expect(calls(server, 'POST', '/capture').map((c) => c.body.idempotency_key)).toEqual(['k-queued']));
+    await waitFor(() => expect(localStorage.getItem('flow_capture_queue')).toBeNull());
+  });
+
   it('a server without an inbox is not sent the waiting captures', async () => {
     localStorage.setItem('flow_capture_queue', JSON.stringify(waiting));
     const server = await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });

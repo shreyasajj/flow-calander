@@ -49,7 +49,8 @@ const MAX_QUEUED = 100;
 function readList(key) {
   try {
     const list = JSON.parse(localStorage.getItem(key) || '[]');
-    return Array.isArray(list) ? list : [];
+    // Anything that is not an entry (damaged storage) is passed over, so the rest can still be read.
+    return Array.isArray(list) ? list.filter((entry) => entry !== null && typeof entry === 'object') : [];
   } catch {
     return [];
   }
@@ -178,7 +179,7 @@ async function sendQueued(entry) {
  * server refuses (400) is moved to the unsent list, never dropped, so the rest can go. A sentence the
  * server answered as a command (a chore done, a memory kept: a result of type `answer`) hands what
  * it said to `onAnswer`, so the owner hears it once it is sent; a thought kept for the inbox does not.
- * @returns {Promise<number>} how many were delivered
+ * @returns {Promise<number>} how many were delivered; it never rejects
  */
 export async function flushCaptureQueue(onAnswer) {
   let delivered = 0;
