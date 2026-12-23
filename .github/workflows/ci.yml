@@ -4,7 +4,8 @@
 # sha-...) and a GitHub release with a docker-compose.yml pinned to that image.
 #
 # Lint, tests, coverage and the report run in the shared CI (shreyasajj/ci). The integration tests
-# (they need a real CalDAV server), npm audit, the Docker build and the Node 22 run stay here.
+# (they need a real CalDAV server), the walks (the long simulations, split over several machines),
+# npm audit, the Docker build and the Node 22 run stay here.
 # The only required check is `report / CI passed`.
 name: CI
 
@@ -32,13 +33,12 @@ jobs:
     with:
       name: server
       working-directory: server
-      # The unit suite walks thousands of generated plans; with coverage it needs more than half an
-      # hour on a runner.
-      timeout-minutes: 60
+      # The unit files here are the fast ones; the walks (test/walks) run in server-walks, without coverage.
+      timeout-minutes: 10
       env: |
         TZ=UTC
       # c8 also measures the servers the component tests start as child processes. The unit suite is
-      # some 150 processes: --merge-async merges their coverage one at a time, as npm run coverage does.
+      # some 120 processes: --merge-async merges their coverage one at a time, as npm run coverage does.
       unit: >-
         npx c8 --merge-async --all --include='src/**' --reporter=cobertura --reports-dir="$CI_COVERAGE_DIR"
         --temp-directory="$RUNNER_TEMP/c8-tmp"
@@ -53,6 +53,53 @@ jobs:
         'test/component/**/*.test.js'
       lint: |
         eslint (server): npm run lint
+
+  # The walks (server/test/walks): simulated weeks and thousands of generated plans, minutes each.
+  # They measure no coverage (the unit, component and integration tests reach every line without
+  # them; with it they take about half as long again). They must not be measured in the report either:
+  # they ran lines of plan.js up to 9.6 billion times, the report's merge adds counts in 32 bits, and a
+  # sum that overflowed was read as not covered, in some runs only. They are split by measured time:
+  # test/support/walks.mjs says which files a shard runs, and test/unit/walks.test.js that every file
+  # is in one and that this list has every shard. Required, as the report needs this job.
+  server-walks:
+    name: server / walks ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      # A failure in one shard does not hide those of the others.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: server
+    env:
+      TZ: UTC
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: shreyasajj/ci/actions/node-setup@latest
+        with:
+          working-directory: server
+      # The caps of npm run test:walks. The list is read first: a shard that names no file stops here.
+      - name: Walks
+        uses: shreyasajj/ci/actions/test-level@latest
+        with:
+          level: unit
+          id: server-walks-${{ matrix.shard }}
+          working-directory: server
+          command: |
+            files="$(node test/support/walks.mjs "$SHARD/4")"
+            NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=junit --test-reporter-destination="$CI_RESULTS_DIR/junit.xml" \
+              $files
 
   web:
     permissions:
@@ -117,11 +164,13 @@ jobs:
             'test/integration/**/*.test.js'
 
   # The oldest Node.js that server/package.json allows (engines: >=22); the shared jobs run on 24.
-  # The native SQLite module has broken on some Node releases before.
+  # The native SQLite module has broken on some Node releases before. The fast unit files and the
+  # component tests load every source file; the walks, which judge what the planner decides, run on
+  # 24 only.
   server-node22:
     name: server on Node 22
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -139,7 +188,7 @@ jobs:
           working-directory: server
       - name: Unit and component tests
         run: |
-          ZONE=UTC npm run test:zone
+          npm run test:unit
           npm run test:component
       # The time budgets were set on Node 24 on a quiet machine, and some are ratios that another V8
       # shifts. They are measured and shown here, but a miss does not fail the run.
@@ -209,7 +258,7 @@ jobs:
           exit-code: "1"
 
   report:
-    needs: [server, web, integration, server-node22, audit, docker]
+    needs: [server, server-walks, web, integration, server-node22, audit, docker]
     if: always()
     permissions:
       contents: read

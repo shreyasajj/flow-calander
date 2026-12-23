@@ -97,7 +97,8 @@ function groups(cell) {
   return out;
 }
 
-const SUITES = { U: 'server/test/unit', T: 'server/test/perf', C: 'server/test/component', I: 'server/test/integration', W: 'web/test' };
+/** Where each kind's files are; the walks are unit tests in a folder of their own. */
+const SUITES = { U: ['server/test/unit', 'server/test/walks'], T: ['server/test/perf'], C: ['server/test/component'], I: ['server/test/integration'], W: ['web/test'] };
 
 /** Every file under `dir` (relative paths), read once. */
 const listings = new Map();
@@ -117,9 +118,9 @@ function locate(kind, name) {
     const at = kind === 'A' ? path.join(APP, bare) : path.join(ROOT, 'server/test', bare);
     return fs.existsSync(at) ? at : null;
   }
-  const dir = kind === 'A' ? path.join(APP, 'test') : path.join(ROOT, SUITES[kind]);
-  const hits = filesUnder(dir).filter((f) => path.basename(f) === bare);
-  return hits.length === 1 ? path.join(dir, hits[0]) : null;
+  const dirs = kind === 'A' ? [path.join(APP, 'test')] : SUITES[kind].map((dir) => path.join(ROOT, dir));
+  const hits = dirs.flatMap((dir) => filesUnder(dir).filter((f) => path.basename(f) === bare).map((f) => path.join(dir, f)));
+  return hits.length === 1 ? hits[0] : null;
 }
 
 /** A file's text with escaped quotes undone, as a test's title reads. */

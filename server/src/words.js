@@ -5,6 +5,9 @@
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_TITLE = 80;
+/** The names of days and months, by Date's numbers: read from a table, as Intl costs far more and every nudge's words name a day. */
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 /** How far ahead a day is named by its weekday alone. */
 const NEXT_WINDOW_DAYS = 7;
 
@@ -35,10 +38,10 @@ export function dayWords(ts, now) {
   if (days === 1) return 'tomorrow';
   if (days === -1) return 'yesterday';
   const d = new Date(ts);
-  const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
+  const weekday = WEEKDAYS[d.getDay()];
   // A day passed is said with its date (review M8): a bare weekday reads as the one to come.
   if (days > 0 && days < NEXT_WINDOW_DAYS) return `on ${weekday}`;
-  return `on ${weekday} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
+  return `on ${weekday} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 /** "at 9 AM", "tomorrow at 9 AM", "on Friday at 9 AM". */
 export const atTime = (ts, now) => [dayWords(ts, now), `at ${sayTime(ts)}`].filter(Boolean).join(' ');

@@ -30,7 +30,10 @@ export function parseHM(hm) {
 }
 
 export function mergeIntervals(intervals) {
-  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  // Most lists come in order already (events are read by start): only one that is not is copied and sorted.
+  let ordered = true;
+  for (let i = 1; ordered && i < intervals.length; i++) ordered = intervals[i - 1][0] <= intervals[i][0];
+  const sorted = ordered ? intervals : [...intervals].sort((a, b) => a[0] - b[0]);
   const out = [];
   for (const [s, e] of sorted) {
     if (out.length && s <= out[out.length - 1][1]) {
@@ -82,6 +85,13 @@ function freeLists(input, from, to) {
     byFrom.set(from, lists);
   }
   return lists;
+}
+
+/** The days of the target (targetDays), made once per plan and windows as the free lists are (`input.targets`). Read only. */
+function targetsOf(input) {
+  let days = input.targets.get(input.areas);
+  if (!days) input.targets.set(input.areas, (days = targetDays({ days: input.days, personal: input.areas.personal, hard: mergedBusy(input, -Infinity, Infinity, true), now: input.now })));
+  return days;
 }
 
 // Subtract a sorted, merged list of busy intervals from one window.
@@ -142,10 +152,11 @@ export function dayWindows(hoursByDay, from, to) {
   // without windows asks for the same dates on every run, every trial and every check.
   let edges = dayEdges.get(hoursByDay);
   if (!edges) dayEdges.set(hoursByDay, (edges = new Map()));
+  const zone = process.env.TZ;
   while (day.getTime() < to) {
     const hours = hoursByDay[WEEKDAYS[day.getDay()]];
     if (hours?.enabled) {
-      const key = `${process.env.TZ} ${day.getTime()} ${hours.start} ${hours.end}`;
+      const key = `${zone} ${day.getTime()} ${hours.start} ${hours.end}`;
       let edge = edges.get(key);
       if (!edge) edges.set(key, (edge = [hours.start, hours.end].map((hm) => localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hm) / MIN))));
       const [start, end] = edge;
@@ -259,6 +270,16 @@ function passOrder({ tasks, orders }) {
   return order;
 }
 
+/**
+ * The tasks of `input` by id. Asked for by every run, rung and round over the same list, so it is
+ * made once per list and plan, like the order above (`input.byId`, made by planInput). Read only.
+ */
+function tasksById({ tasks, byId: made }) {
+  let map = made.get(tasks);
+  if (!map) made.set(tasks, (map = new Map(tasks.map((t) => [t.id, t]))));
+  return map;
+}
+
 /** Order of the first pass: hard deadlines, earliest first; ties by priority, age, id. */
 export function hardOrder(a, b) {
   if (a.deadline_ts !== b.deadline_ts) return a.deadline_ts - b.deadline_ts;
@@ -358,7 +379,7 @@ function run(input, releaseBefore, drop = []) {
   const { tasks, settings, now, previous, releaseFrom, shape } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
-  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const taskById = tasksById(input);
   const freezeEnd = now + FREEZE_MINUTES * MIN;
   // A block held for a day start (input.anchored) is judged like a frozen one: kept while valid, never released.
   const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd || input.anchored?.has(b.id) ? FROZEN : KEPT);
@@ -535,9 +556,9 @@ function brokenSession(shape, attempt, blocks, remaining, keptOf, taskById) {
  * that of its kind of activity (pullNext).
  */
 function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) {
-  const { tasks, now, shape } = input;
-  const taskById = new Map(tasks.map((t) => [t.id, t]));
-  const days = input.days && targetDays({ days: input.days, personal: input.areas.personal, hard: mergedBusy(input, -Infinity, Infinity, true), now });
+  const { now, shape } = input;
+  const taskById = tasksById(input);
+  const days = input.days && targetsOf(input);
   const ctx = shapeContext({ rules: shape, free, pads, remaining, days });
   for (const b of input.past) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts, { past: true });
   for (const b of blocks) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts);
@@ -709,7 +730,7 @@ function bestRun(input) {
   if (bestScore[0] === 0) return best;
   const shortOf = (result, ids) => score({ ...input, tasks: tasks.filter((t) => ids.has(t.id)) }, result)[0];
   const lateHard = new Set(lateTasks(input, best).filter(isHard).map((t) => t.id));
-  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const byId = tasksById(input);
   const drop = best.blocks.filter((b) => b.id !== undefined && !b.locked && b.start_ts > now && b.start_ts < freezeEnd
     && lateHard.has(b.task_id) && b.end_ts > byId.get(b.task_id).deadline_ts);
   if (!drop.length) return best;
@@ -733,7 +754,7 @@ const total = (short) => [...short.values()].reduce((a, b) => a + b, 0);
  */
 function gapToShorten(input, result, level, until) {
   const timeline = [...input.past, ...result.blocks].sort(byStart);
-  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const taskById = tasksById(input);
   const hard = (b) => b && pressing(taskById.get(b.task_id), input.now);
   if (level === 1) {
     return streaksOf(timeline).some((s) => s.end - s.start >= input.shape.min && s.end < until
@@ -862,6 +883,8 @@ function assignRows(blocks, previous, makeId) {
  *   is planned inside it. Absent: exactly the plan without one.
  * @param {boolean} [p.options]  false: no option is tried (every issue lists none) and nothing else
  *   differs; for a plan that is only compared, never stored (a what-if). Default true.
+ * @param {boolean} [p.blocksOnly]  true: only the blocks are asked for (a what-if that asks whether a
+ *   date is met): the same plan, returned as { blocks }, its issues and shape rows not made. Default false.
  * @param {{ from, to, ahead? }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
  *   plan that starts in it before now, unless pinned, did not happen and is not carried, nor are the
  *   day's rows and the blocks it kept as ended; its work is planned again from now. Blocks still
@@ -876,7 +899,7 @@ function assignRows(blocks, previous, makeId) {
  *   blocks that ended a short while ago, to be stored with the plan.
  */
 export function planSchedule(args) {
-  const { makeId = randomUUID, rebuildDay, options = true } = args;
+  const { makeId = randomUUID, rebuildDay, options = true, blocksOnly = false } = args;
   const first = firstRun(args, rebuildDay, makeId);
   let { input, run1 } = first;
   const { dropping } = first;
@@ -893,6 +916,7 @@ export function planSchedule(args) {
     }
   }
   const { best, blocks } = run1;
+  if (blocksOnly) return { blocks };
   const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be (an ordinary one).
   let tried = 0;
@@ -1014,7 +1038,7 @@ function planInput({
   // Reset My Day: the rows let go are not positions, but a block placed again takes its task's row
   // (assignRows), so work placed again where it was keeps its id and nothing changes for nothing.
   const released = rebuildDay?.ahead ? stored.filter((b) => !previous.includes(b)) : [];
-  const input = { tasks, events, settings, now, previous, released, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
+  const input = { tasks, events, settings, now, previous, released, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), byId: new WeakMap([[tasks, taskById]]), bases: new WeakMap(), targets: new WeakMap() };
   // A running session (heldOf): absent, exactly the plan without one.
   if (session) input.session = session;
   // Tasks resting after a session (task id → until): their earliest start already says so; a block of
@@ -1047,7 +1071,7 @@ function relaxedOf(input, result) {
   const recovery = new Set();
   const transitions = new Set();
   if (input.shape) {
-    const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+    const taskById = tasksById(input);
     const timeline = [...input.past, ...result.blocks].sort(byStart);
     const hardOf = (...list) => list.map((b) => taskById.get(b.task_id)).filter((t) => t && isHard(t)).map((t) => t.id);
     for (const streak of streaksOf(timeline)) {

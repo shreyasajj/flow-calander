@@ -3,6 +3,9 @@ process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
 // scheduler: the pass, the switch, a last call confirmed, the answers, quiet, the list and why.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
@@ -79,6 +82,38 @@ test('the first pass on a database with a meeting in ten minutes and a task alre
   assert.deepEqual(at.said.map((x) => [x.kind, x.title, x.body]), [['leave', 'Starting soon', 'Your appointment starts at 10:10 AM.']]);
   assert.equal(db.prepare("SELECT status FROM nudges WHERE kind = 'at_risk'").get().status, 'baseline');
   assert.deepEqual(db.prepare('SELECT channel, status, attempts, sent_at FROM nudge_deliveries').all(), [{ channel: 'in_app', status: 'sent', attempts: 1, sent_at: T0 + 5 * MIN }]);
+});
+
+test('another connection writes while a pass reads: the pass is not lost to it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-pass-'));
+  const db = new Database(path.join(dir, 'flow.db'));
+  const beside = new Database(path.join(dir, 'flow.db'), { timeout: 0 });
+  try {
+    db.pragma('journal_mode = WAL');
+    migrate(db, MIGRATIONS);
+    const write = (value) => beside.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES ('beside', ?)").run(value);
+    let refused = null;
+    // The settings are read from the database, before the pass writes anything: the other one tries here.
+    const getSettings = () => {
+      getKv(db, 'settings');
+      try {
+        if (!refused) write('during');
+      } catch (e) {
+        refused = e.code;
+      }
+      return { horizonDays: 7 };
+    };
+    const logged = [];
+    assert.equal(tickNudges(db, T0, { getSettings, refreshSeries: () => 0, makeId: uid, emit: () => {}, actor: 'user' }, { log: (line) => logged.push(line) }), true, logged.join());
+    assert.equal(getKv(db, 'nudges_armed_at'), String(T0));
+    assert.equal(refused, 'SQLITE_BUSY', 'the other one waits for the pass');
+    write('after');
+    assert.equal(getKv(db, 'beside'), 'after');
+  } finally {
+    beside.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Home Assistant active: what sounds is given to it once, in the pass; never what is quiet, nor what a phone holds; pending then sets no alarm (7b B, N25)', () => {

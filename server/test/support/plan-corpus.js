@@ -1965,7 +1965,7 @@ function falseReason(input, result, block, r) {
 
 /**
  * The rules every answer keeps, with what they read: (input, result, answers) where `answers` is
- * what answersOf gives (test/unit/plan-properties*.test.js). Each names the seed when broken.
+ * what answersOf gives (test/walks/plan-properties*.test.js). Each names the seed when broken.
  */
 export const ANSWER_RULES = {
   'every block of the plan has a reason why it is there, and every reason given is true'(input, result) {

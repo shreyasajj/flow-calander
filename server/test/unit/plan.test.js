@@ -679,3 +679,24 @@ test('a block in progress stays even when it runs past its own hard deadline', (
   const running = row('r', x, at(0, 9), at(0, 10));
   assert.deepEqual(again([running], [x], [], at(0, 9, 10)).blocks, [running]);
 });
+
+test('a plan asked for its blocks only has the same blocks, and nothing else', () => {
+  const tasks = [task({ id: 'long', duration_minutes: 600, deadline_ts: at(0, 17), deadline_kind: 'hard' }), task({ id: 'short' })];
+  const args = { tasks, events: [], settings: settings(), now: at(0, 9) };
+  let made = 0;
+  const makeId = () => `b${made++}`;
+  const whole = planSchedule({ ...args, options: false, makeId });
+  assert.ok(whole.issues.length > 0, 'the whole answer has an issue to leave out');
+  made = 0;
+  assert.deepEqual(planSchedule({ ...args, blocksOnly: true, makeId }), { blocks: whole.blocks });
+});
+
+test('intervals out of order, touching or inside one another are merged; the list given is not changed', () => {
+  const given = [[50, 60], [10, 20], [20, 30], [12, 15]];
+  assert.deepEqual(mergeIntervals(given), [[10, 30], [50, 60]]);
+  assert.deepEqual(given, [[50, 60], [10, 20], [20, 30], [12, 15]]);
+  const ordered = [[10, 20], [15, 40], [50, 60]];
+  const merged = mergeIntervals(ordered);
+  merged[0][1] = 99;
+  assert.deepEqual(ordered, [[10, 20], [15, 40], [50, 60]], 'in order already: still a list of its own');
+});

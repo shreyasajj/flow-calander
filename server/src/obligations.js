@@ -264,7 +264,7 @@ function makesIt(input, plan, task, at, { others = false } = {}) {
   const result = planSchedule({
     ...input, now: at, tasks: [task], events: [...input.events, ...busy], previous,
     ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}),
-    options: false, makeId: () => 'what-if',
+    blocksOnly: true, makeId: () => 'what-if',
   });
   return timeBefore(result.blocks, task.deadline_ts, at) >= leftAt(task, result, at);
 }
@@ -284,7 +284,7 @@ function makesItFollowed(input, plan, task, at) {
   const result = planSchedule({
     ...input, now: at, tasks, previous: plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b)), fresh: false,
     ...(input.shape ? { previousShape: plan.shape, past: plan.past, previousRelaxed: plan.relaxed } : {}),
-    options: false, makeId: () => 'what-if',
+    blocksOnly: true, makeId: () => 'what-if',
   });
   const own = result.blocks.filter((b) => b.task_id === task.id);
   return timeBefore(own, task.deadline_ts, at) >= leftAt(task, result, at);

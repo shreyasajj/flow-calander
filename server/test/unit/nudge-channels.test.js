@@ -620,6 +620,34 @@ test('the phone no longer listed: no_service, said once without naming the token
   assert.ok(longestSilence(calls.filter((c) => c.at <= T0 + 60 * MIN + 15 * MIN), T0, T0 + 60 * MIN + 15 * MIN) <= 15 * MIN);
 });
 
+test('the phone gone, and the probe answered badly: a 500 leaves it gone and is asked again; a 401 makes it refused, asked no more', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 3 * 60 * MIN });
+  owe(db, 'n1');
+  const PROBE = 'http://ha.lan:8123/api/';
+  let health = { status: 500 };
+  const { calls, deps, told, clock } = timed(db, (n, req) => {
+    if (req.method === 'GET' && req.url.endsWith('/api/services')) return { status: 200, body: [{ domain: 'notify', services: {} }] };
+    return req.method === 'GET' ? health : { status: 404 };
+  });
+  const run = async (until) => {
+    for (; clock.now <= until; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  };
+  const probes = () => calls.filter((c) => c.method === 'GET' && c.url === PROBE).length;
+  await run(T0 + 40 * MIN);
+  assert.equal(stateOf(db).state, 'no_service');
+  assert.equal(stateOf(db).last_error, 'status_500');
+  assert.equal(probes(), 2, 'asked every 15 minutes');
+  health = { status: 401 };
+  await run(T0 + 60 * MIN);
+  assert.equal(stateOf(db).state, 'refused');
+  const asked = calls.length;
+  await run(T0 + 120 * MIN);
+  assert.equal(calls.length, asked, 'a refused channel is never asked by itself');
+  assert.equal(delivery(db, 'n1').status, 'refused', 'what waited is still held');
+  assert.ok(told.some(([m]) => m === REFUSED_MESSAGE));
+});
+
 test('refused (401 or 403): never asked again by itself, however long; a new token, or a test that passes, and what still stands is sent (E4)', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 30 * 60 * MIN });
