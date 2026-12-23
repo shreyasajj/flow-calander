@@ -12,7 +12,7 @@ import {
 } from '../../src/capture.js';
 import { act } from '../../src/journal.js';
 import { undo } from '../../src/undo.js';
-import { sortedSummary, captureLog } from '../../src/routes/capture.js';
+import { sortedSummary, captureLog, delay } from '../../src/routes/capture.js';
 
 const T0 = 1_800_000_000_000;
 const ENVELOPE_KEYS = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -655,4 +655,20 @@ describe('a capture sorted is one act', () => {
     assert.equal(task.title, 'Build a shed');
     assert.deepEqual(rows('journal_changes').map((r) => [r.tbl, r.op]), [['tasks', 'insert'], ['capture_items', 'update']]);
   });
+});
+
+test('a request waits at most eight seconds, whatever length is asked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [asked, held] of [[-5, 0], [0, 0], [1, 1], [7999, 7999], [8000, 8000], [8001, 8000], [2 ** 40, 8000], [Infinity, 8000], [NaN, 8000]]) {
+    let over = false;
+    const ended = delay(asked).then(() => { over = true; });
+    if (held > 0) {
+      t.mock.timers.tick(held - 1);
+      await Promise.resolve();
+      assert.equal(over, false, `${asked}: not before ${held} ms`);
+    }
+    t.mock.timers.tick(1);
+    await ended;
+    assert.equal(over, true, `${asked}`);
+  }
 });

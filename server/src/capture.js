@@ -18,7 +18,7 @@ export const DUPLICATE_WINDOW_MS = 120_000;
 export const COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_KEY = 200;
 const MEANINGLESS_KEYS = new Set(['none', 'null', 'undefined']);
-const MAX_WAIT_MS = 8000;
+export const MAX_WAIT_MS = 8000;
 const MAX_ERROR = 300;
 /** captured_at may be this far ahead of the server's clock (device clocks drift)… */
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;

@@ -12,7 +12,7 @@ import { captureOptions } from '../config.js';
 import { oneAtATime } from '../one-at-a-time.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
-  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject, MODEL_DOWN,
+  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject, MODEL_DOWN, MAX_WAIT_MS,
 } from '../capture.js';
 import { say } from '../say.js';
 import { matchIntent, resolveIntent } from '../intents.js';
@@ -33,7 +33,8 @@ import { backupStatus } from '../backup.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
-const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** Resolves after `ms`, held to 0 to MAX_WAIT_MS whatever is asked: a request never keeps a timer longer. */
+export const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms < MAX_WAIT_MS ? Math.max(ms, 0) : MAX_WAIT_MS); });
 const notFound = () => Object.assign(new Error('Capture not found'), { status: 404 });
 
 /**
@@ -262,8 +263,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       throw Object.assign(new Error('This capture was already sorted'), { status: 409, current: capture });
     }
     const waitMs = req.body?.wait_ms ?? 6000;
-    if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 8000) {
-      throw Object.assign(new Error('wait_ms must be a whole number from 0 to 8000'), { status: 400, fields: { wait_ms: 'invalid' } });
+    if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_WAIT_MS) {
+      throw Object.assign(new Error(`wait_ms must be a whole number from 0 to ${MAX_WAIT_MS}`), { status: 400, fields: { wait_ms: 'invalid' } });
     }
     db.prepare('UPDATE captures SET next_attempt_at = ? WHERE id = ?').run(Date.now(), capture.id);
     await interpret(capture.id, waitMs);
