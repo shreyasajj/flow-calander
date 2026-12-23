@@ -310,9 +310,9 @@ const STATE_SUMMARY = { idea: 'kept as an idea', active: 'activated', paused: 'p
  * kept planned (as before, the default), marked done, or their dates removed (then they leave the plan).
  */
 export const DATED_WAYS = ['keep', 'done', 'undate'];
-const DATED_SAID = {
-  done: (n) => `${n === 1 ? '1 task' : `${n} tasks`} with a date marked done`,
-  undate: (n) => (n === 1 ? "1 task's date removed" : `${n} tasks' dates removed`),
+const datedSaid = (way, n) => {
+  if (way === 'done') return `${n === 1 ? '1 task' : `${n} tasks`} with a date marked done`;
+  return n === 1 ? "1 task's date removed" : `${n} tasks' dates removed`;
 };
 
 /**
@@ -390,7 +390,7 @@ export function changeProject(db, now, deps, id, body, who) {
       AND id NOT IN (SELECT task_id FROM focus_sessions WHERE open = 1)`).all(id).map((t) => t.id)
     : [];
   const summary = stateChange
-    ? `${quoted(next.name)} ${STATE_SUMMARY[next.status]}${instead ? ` instead of ${quoted(instead.name)}` : ''}${dated.length ? `; ${DATED_SAID[f.dated](dated.length)}` : ''}`
+    ? `${quoted(next.name)} ${STATE_SUMMARY[next.status]}${instead ? ` instead of ${quoted(instead.name)}` : ''}${dated.length ? `; ${datedSaid(f.dated, dated.length)}` : ''}`
     : `Project ${quoted(next.name)} changed`;
   const { journal, link, owe } = actOn(db, {
     ...who, verb: stateChange ? 'project.state' : 'project.update', summary, entity: { type: 'project', id }, ...(reason ? { reason } : {}),
