@@ -96,7 +96,7 @@ jobs:
       - name: Install a real CalDAV server (Radicale)
         run: |
           python3 -m venv "$RUNNER_TEMP/radicale"
-          "$RUNNER_TEMP/radicale/bin/pip" install --quiet radicale
+          "$RUNNER_TEMP/radicale/bin/pip" install --quiet --require-hashes -r "$GITHUB_WORKSPACE/ci/radicale/requirements.txt"
           "$RUNNER_TEMP/radicale/bin/radicale" --version
           echo "RADICALE_BIN=$RUNNER_TEMP/radicale/bin/radicale" >> "$GITHUB_ENV"
       - name: Integration tests
@@ -181,6 +181,9 @@ jobs:
           tags: flow-calendar:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Never reuse a cached runtime stage: its apk upgrade layer would keep the Alpine
+          # packages from when it was first cached, and Trivy fails on fixes published since.
+          no-cache-filters: runtime
       - name: Smoke test the container
         run: |
           docker run -d --name flow -p 3000:3000 flow-calendar:ci
@@ -268,6 +271,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # As in the docker job: rebuild the runtime stage so the release gets current Alpine fixes.
+          no-cache-filters: runtime
       # Same as the repository's compose file, but pinned to this release and without the
       # build-from-source lines.
       - name: Release files

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
 import { timeAgo, daysToLoad, todayOf, todayValidUntil, describeReset, describeSessionChange } from './utils.js';
@@ -399,8 +399,10 @@ export default function App() {
   // last full load is an hour old, so reminders never run out of plan). An older server without
   // GET /revision is reloaded every five minutes and on coming back, as before. Offline, a full load
   // is tried every 30 seconds. Nothing is asked while the page is hidden. A load replaces the lists
-  // only: an open form keeps what was typed into it.
-  useEffect(() => {
+  // only: an open form keeps what was typed into it. A layout effect, so the app is listening by the
+  // time the plan is on screen: a passive effect runs a moment later, and a visibility change in
+  // between would be missed.
+  useLayoutEffect(() => {
     if (authState !== 'ready') return;
     let busy = false;
     // A check asked for while one is in flight runs once when that one ends (its answer may predate
