@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { get, post, put, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
 import { platform } from './platform.js';
@@ -215,8 +215,10 @@ export default function App() {
   }, [refresh, apply, followDeviceZone]);
 
   // Refresh every 5 minutes so the plan follows the clock and picks up
-  // calendar-feed syncs and incoming buddy proposals.
-  useEffect(() => {
+  // calendar-feed syncs and incoming buddy proposals. A layout effect, so the
+  // app is listening by the time the plan is on screen: a passive effect runs
+  // a moment later, and a visibility change in between would be missed.
+  useLayoutEffect(() => {
     if (authState !== 'ready') return;
     const tick = () => refresh()
       .then(followDeviceZone)
