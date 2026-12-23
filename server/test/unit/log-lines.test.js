@@ -28,7 +28,7 @@ export function leaks(text) {
   const found = [];
   for (const m of text.matchAll(/\b(console\.(?:log|warn|error|info|debug)|(?:[\w$]+\.)*(?:log|warn)\??\.?)\(/g)) {
     const args = argsAt(text, m.index + m[0].length - 1);
-    const bare = [...caught].some((name) => new RegExp(`(^|[^\\w$.])${name.replace('$', '\\$')}(?!\\s*\\??\\.(name|code))(?![\\w$])`).test(args));
+    const bare = [...caught].some((name) => new RegExp(`(^|[^\\w$.])${name.replace(/[\\$]/g, '\\$&')}(?!\\s*\\??\\.(name|code))(?![\\w$])`).test(args));
     if (/\.(message|stack)\b/.test(args) || bare) found.push({ line: text.slice(0, m.index).split('\n').length, call: `${m[1]}(${args})` });
   }
   return found;
@@ -38,6 +38,7 @@ test('the scan finds a message, a stack and a caught error, and passes a kind', 
   assert.equal(leaks("try { x(); } catch (e) { console.warn('failed:', e.message); }").length, 1);
   assert.equal(leaks("try { x(); } catch (err) { log(`failed: ${err.stack}`); }").length, 1);
   assert.equal(leaks("try { x(); } catch (e) { console.error(e); }").length, 1);
+  assert.equal(leaks("try { x(); } catch ($e$) { console.error($e$); }").length, 1, 'every $ of a name is taken as it is');
   assert.equal(leaks("try { x(); } catch (e) { deps.log?.(`failed ${e}`); }").length, 1);
   assert.equal(leaks("try { x(); } catch (e) { console.warn('failed:', e.name, e?.code); }").length, 0);
   assert.equal(leaks("console.log(`running on ${port}`); warn(`capture ${id} not sorted: ${reason}`);").length, 0);
