@@ -576,7 +576,9 @@ describe('recent changes and undo over HTTP', () => {
     // With the last line's id, the next page starts right after it, its own millisecond included.
     const next = (await server.api(`/journal?limit=200&before=${page.entries[0].ts}&before_id=${page.entries[0].id}`)).data;
     assert.ok(next.entries.length >= older.entries.length && !next.entries.some((e) => e.id === page.entries[0].id));
-    for (const [query, field] of [['limit=0', 'limit'], ['limit=201', 'limit'], ['limit=x', 'limit'], ['before=soon', 'before'], ['entity=task', 'entity'], ['entity=buddy:1', 'entity'], ['before_id=l1', 'before_id']]) {
+    for (const [query, field] of [['limit=0', 'limit'], ['limit=201', 'limit'], ['limit=x', 'limit'], ['before=soon', 'before'], ['entity=task', 'entity'], ['entity=buddy:1', 'entity'], ['before_id=l1', 'before_id'],
+      // Given twice (a list), a parameter is refused like any other bad value.
+      ['entity=task:a&entity=task:b', 'entity'], ['before=1&before_id=a&before_id=b', 'before_id'], ['before=1&before=2', 'before'], ['limit=1&limit=2', 'limit']]) {
       const r = await server.api(`/journal?${query}`);
       assert.deepEqual([r.status, r.data.code, Object.keys(r.data.fields)], [400, 'invalid_request', [field]], query);
     }

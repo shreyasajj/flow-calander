@@ -26,7 +26,11 @@ export function installJournal(app, { db, now, deps, actorOf, autonomy }) {
     if (entity !== undefined && (typeof entity !== 'string' || !ENTITY.test(entity))) fields.entity = 'invalid';
     if (beforeId !== undefined && (typeof beforeId !== 'string' || before === undefined)) fields.before_id = 'invalid';
     if (Object.keys(fields).length) return invalid(res, fields);
-    res.json(listEntries(db, { limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), beforeId, entity, now: now() }));
+    // A parameter given twice arrives as a list: refused above, and only text is passed on.
+    res.json(listEntries(db, {
+      limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), beforeId,
+      entity: typeof entity === 'string' ? entity : undefined, now: now(),
+    }));
   });
 
   app.get('/api/journal/:id', (req, res) => {
