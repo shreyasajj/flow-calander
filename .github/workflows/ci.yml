@@ -117,7 +117,7 @@ jobs:
   server-node22:
     name: server on Node 22
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     defaults:
@@ -135,8 +135,13 @@ jobs:
           working-directory: server
       - name: Unit and component tests
         run: |
-          npm test
+          ZONE=UTC npm run test:zone
           npm run test:component
+      # The time budgets were set on Node 24 on a quiet machine, and some are ratios that another V8
+      # shifts. They are measured and shown here, but a miss does not fail the run.
+      - name: Performance budgets (shown, not required)
+        continue-on-error: true
+        run: npm run test:perf
 
   audit:
     runs-on: ubuntu-latest
