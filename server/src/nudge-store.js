@@ -187,6 +187,7 @@ function passIn(db, now, deps) {
   const update = db.prepare(`UPDATE nudges SET ${COLUMNS.filter((c) => c !== 'id').map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`);
   for (const r of after) {
     const old = before.get(r.id);
+    if (r === old) continue; // the decision left it alone (applyDecision copies what it changes)
     if (!old) insert.run(toDb(r));
     else if (JSON.stringify(toDb(old)) !== JSON.stringify(toDb(r))) update.run(toDb(r));
   }

@@ -157,7 +157,7 @@ function reasons(input, { blocks }, problem, { hard, taken, byType, sorted }) {
     const ms = within(windows, b.start_ts, b.end_ts);
     if (ms > 0) byOther.set(b.task_id, (byOther.get(b.task_id) ?? 0) + ms);
   }
-  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const taskById = byOther.size ? new Map(tasks.map((t) => [t.id, t])) : null;
   for (const [id, ms] of byOther) because.push({ type: 'task', id, title: taskById.get(id).title, ms });
   if (span - inHours > 0) because.push({ type: 'outside_hours', ms: span - inHours });
   if (leftOf(task) > span) because.push({ type: 'too_late', ms: leftOf(task) - span });

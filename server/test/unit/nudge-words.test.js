@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nudgeWords, saidBack, quietWords, becauseWords, quote, NEVER, LIMITS, NO_LONGER, movedWords } from '../../src/nudge-words.js';
 import { KINDS } from '../../src/nudges.js';
+import { dayWords } from '../../src/words.js';
 
 /** Monday 7 January 2030 is day 0; times in UTC. */
 const at = (day, h, m = 0) => Date.UTC(2030, 0, 7 + day, h, m);
@@ -300,4 +301,13 @@ test('the remembered detail stays within its length with a title of 40 character
   const [title, body, detail] = say('leave', [{ term: 'leave_by', at: at(0, 11, 50), start_ts: at(0, 12, 45), remembered: true }], { subject: { type: 'event', id: 'x' }, titles: { x: long } });
   assert.ok(title.length <= LIMITS.title && body.length <= LIMITS.body && detail.length <= LIMITS.detail, detail);
   assert.ok(detail.endsWith('Leave by 11:50 AM, as last time.'), detail);
+});
+
+test('a day is named as the system names it, every day of a leap year', () => {
+  const now = new Date(2027, 11, 1, 12).getTime();
+  for (let d = 0; d < 366; d++) {
+    const day = new Date(2028, 0, 1 + d, 12);
+    const [weekday, month] = ['weekday', 'month'].map((part) => day.toLocaleDateString('en-US', { [part]: 'long' }));
+    assert.equal(dayWords(day.getTime(), now), `on ${weekday} ${day.getDate()} ${month}`);
+  }
 });
