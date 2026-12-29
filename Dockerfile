@@ -1,5 +1,5 @@
 # ---- Build frontend ----
-FROM node:25-alpine AS web-build
+FROM node:26-alpine AS web-build
 WORKDIR /app/web
 COPY web/package*.json ./
 RUN npm ci
@@ -9,7 +9,7 @@ RUN npm run build
 # ---- Server dependencies ----
 # better-sqlite3 is a native module. Where no prebuilt binary exists for this
 # platform (e.g. Alpine on ARM) npm compiles it, so this stage has the tools.
-FROM node:25-alpine AS server-deps
+FROM node:26-alpine AS server-deps
 WORKDIR /app/server
 RUN apk add --no-cache python3 make g++
 COPY server/package*.json ./
@@ -18,7 +18,7 @@ RUN npm ci --omit=dev
 # ---- Runtime ----
 # CI builds this stage without its layer cache (no-cache-filters: runtime), so the
 # apk upgrade below picks up Alpine fixes even when the base image has not changed.
-FROM node:25-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # Pick up Alpine security fixes released after the base image was built, and
